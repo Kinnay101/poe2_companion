@@ -1,0 +1,428 @@
+"""PoE2 Companion – kleiner lokaler Server (nur Python-Standardbibliothek).
+
+Startet einen Webserver auf 127.0.0.1, liefert die Oberfläche aus app/ aus
+und speichert alle Daten in data/companion.json (liegt in OneDrive → Sync
+zwischen PC und Laptop). Öffnet die Oberfläche als eigenes App-Fenster (Edge/Chrome).
+
+Aufruf:
+    pythonw server.py            # Server starten (falls nötig) + Fenster öffnen
+    python  server.py --no-window  # nur Server, kein Fenster (zum Entwickeln)
+    (--restart: intern nach einem Update – kein neues Fenster, Leerlauf-Ende bleibt)
+"""
+
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+import webbrowser
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import buildplanner
+import datacheck
+from itemdb import ItemDB
+from atlastree import AtlasTree
+from craftdb import CraftDB
+import market
+from logwatch import LogWatcher
+from skilltree import SkillTree
+from updater import Updater
+
+ROOT = Path(__file__).resolve().parent
+APP_DIR = ROOT / "app"
+DATA_DIR = ROOT / "data"
+DATA_FILE = DATA_DIR / "companion.json"
+BACKUP_DIR = DATA_DIR / "backups"
+IMAGE_DIR = DATA_DIR / "images"
+IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
+IMAGE_NAME = re.compile(r"^[a-z0-9]+\.(png|jpg|webp|gif)$")
+MAX_IMAGE_BYTES = 25 * 1024 * 1024
+ORPHAN_DAYS = 14  # nicht mehr benutzte Bilder werden erst nach 14 Tagen gelöscht
+
+HOST = "127.0.0.1"
+PORT = 8765
+URL = f"http://{HOST}:{PORT}/"
+ALLOWED_HOSTS = {f"{HOST}:{PORT}", f"localhost:{PORT}"}
+IDLE_EXIT_SECONDS = 30 * 60  # Server beendet sich, wenn 30 Min. kein Fenster mehr offen ist
+BACKUPS_TO_KEEP = 14
+
+_last_request = time.time()
+_write_lock = threading.Lock()
+LOG = None  # LogWatcher, wird in main() gestartet
+TREE = SkillTree(ROOT / "cache" / "tree")
+ITEMS = ItemDB(ROOT / "cache" / "items")
+ATLAS = AtlasTree(ROOT / "cache" / "atlas")
+CRAFT = CraftDB(ROOT / "cache" / "craft")
+UPDATER = Updater(ROOT)
+SERVER = None  # ThreadingHTTPServer, für den Neustart nach einem Update
+
+
+# ---------------------------------------------------------------- Daten ----
+
+def file_version() -> str:
+    return str(DATA_FILE.stat().st_mtime_ns) if DATA_FILE.exists() else "0"
+
+
+def read_data():
+    if not DATA_FILE.exists():
+        return None
+    with open(DATA_FILE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def daily_backup():
+    """Vor dem ersten Speichern des Tages eine Kopie ablegen, alte aufräumen."""
+    if not DATA_FILE.exists():
+        return
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    target = BACKUP_DIR / f"companion-{time.strftime('%Y-%m-%d')}.json"
+    if not target.exists():
+        shutil.copy2(DATA_FILE, target)
+    for old in sorted(BACKUP_DIR.glob("companion-*.json"))[:-BACKUPS_TO_KEEP]:
+        old.unlink(missing_ok=True)
+
+
+def write_data(data) -> str:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    daily_backup()
+    tmp = DATA_FILE.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    # OneDrive hält die Datei beim Sync manchmal kurz fest → ein paar Versuche
+    for attempt in range(10):
+        try:
+            os.replace(tmp, DATA_FILE)
+            break
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.2)
+    return file_version()
+
+
+def save_image(body: bytes, content_type: str) -> str:
+    ext = IMAGE_TYPES[content_type]
+    IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+    name = f"{time.strftime('%Y%m%d')}{secrets.token_hex(5)}.{ext}"
+    (IMAGE_DIR / name).write_bytes(body)
+    return name
+
+
+def cleanup_images():
+    """Bilder löschen, die in keinem Eintrag mehr vorkommen und älter als ORPHAN_DAYS sind."""
+    if not IMAGE_DIR.exists():
+        return
+    try:
+        text = DATA_FILE.read_text(encoding="utf-8")
+    except OSError:
+        return  # ohne Datendatei lieber nichts löschen
+    limit = time.time() - ORPHAN_DAYS * 86400
+    for f in IMAGE_DIR.iterdir():
+        if IMAGE_NAME.match(f.name) and f.name not in text and f.stat().st_mtime < limit:
+            f.unlink(missing_ok=True)
+
+
+def youtube_title(url: str):
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    if not (host.endswith("youtube.com") or host == "youtu.be"):
+        return None
+    api = "https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote(url, safe="")
+    req = urllib.request.Request(api, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=6) as resp:
+        info = json.load(resp)
+    return {"title": info.get("title"), "author": info.get("author_name")}
+
+
+# --------------------------------------------------------------- Server ----
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(APP_DIR), **kwargs)
+
+    def log_message(self, *args):
+        pass
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def _host_ok(self) -> bool:
+        # Schutz gegen DNS-Rebinding: nur Anfragen an unsere eigene Adresse
+        return self.headers.get("Host", "") in ALLOWED_HOSTS
+
+    def _json(self, status: int, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        global _last_request
+        _last_request = time.time()
+        if not self._host_ok():
+            return self._json(403, {"error": "forbidden"})
+        path = urllib.parse.urlparse(self.path)
+        if path.path == "/api/ping":
+            return self._json(200, {"ok": True, "version": file_version()})
+        if path.path == "/api/data":
+            try:
+                return self._json(200, {"data": read_data(), "version": file_version(),
+                                        "file": str(DATA_FILE)})
+            except (OSError, ValueError) as e:
+                return self._json(500, {"error": f"Datei konnte nicht gelesen werden: {e}"})
+        if path.path == "/api/oembed":
+            url = urllib.parse.parse_qs(path.query).get("url", [""])[0]
+            try:
+                return self._json(200, youtube_title(url) or {})
+            except Exception:
+                return self._json(200, {})
+        if path.path.startswith("/images/"):
+            return self._send_image(path.path[len("/images/"):])
+        query = urllib.parse.parse_qs(path.query)
+        arg = lambda k, d="": query.get(k, [d])[0]
+        if path.path == "/api/log":
+            return self._json(200, LOG.snapshot(int(arg("since", "0") or 0)))
+        if path.path == "/api/update":
+            return self._json(200, UPDATER.status(force=arg("refresh") == "1"))
+        if path.path == "/api/market/leagues":
+            try:
+                return self._json(200, {"leagues": market.leagues(), "types": market.types()})
+            except Exception as e:
+                return self._json(502, {"error": f"poe.ninja nicht erreichbar: {e}"})
+        if path.path == "/api/market":
+            try:
+                return self._json(200, market.prices(arg("league", "Standard"), arg("type", "Currency")))
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except Exception as e:
+                return self._json(502, {"error": f"poe.ninja nicht erreichbar: {e}"})
+        if path.path == "/api/tree":
+            try:
+                return self._bytes(TREE.data(refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
+            except Exception as e:
+                return self._json(502, {"error": f"Baum-Daten konnten nicht geladen werden: {e}"})
+        if path.path == "/api/items":
+            try:
+                return self._bytes(ITEMS.data(refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
+            except Exception as e:
+                return self._json(502, {"error": f"Item-Liste konnte nicht geladen werden: {e}"})
+        if path.path.startswith("/item-art/"):
+            try:
+                body = ITEMS.art(urllib.parse.unquote(path.path[len("/item-art/"):]))
+            except Exception:
+                body = None
+            if not body:
+                return self._json(404, {"error": "not found"})
+            return self._bytes(body, "image/webp")
+        if path.path == "/api/craft":
+            if not arg("page"):
+                return self._json(200, CRAFT.pages())
+            try:
+                return self._bytes(CRAFT.mods(arg("page"), refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
+            except KeyError:
+                return self._json(400, {"error": "unbekannte Item-Klasse"})
+            except Exception as e:
+                return self._json(502, {"error": f"Mod-Daten konnten nicht geladen werden: {e}"})
+        if path.path == "/api/atlas":
+            try:
+                return self._bytes(ATLAS.data(refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
+            except Exception as e:
+                return self._json(502, {"error": f"Atlas-Baum konnte nicht geladen werden: {e}"})
+        if path.path.startswith("/atlas-art/"):
+            try:
+                body = ATLAS.art(urllib.parse.unquote(path.path[len("/atlas-art/"):]))
+            except Exception:
+                body = None
+            if not body:
+                return self._json(404, {"error": "not found"})
+            return self._bytes(body, "image/webp")
+        if path.path == "/api/datacheck":
+            return self._json(200, datacheck.report(TREE, ITEMS, ATLAS, CRAFT, LOG))
+        if path.path == "/api/builds":
+            return self._json(200, buildplanner.listing())
+        if path.path == "/api/builds/file":
+            try:
+                return self._bytes(buildplanner.read(arg("name")), "application/json; charset=utf-8")
+            except (ValueError, OSError):
+                return self._json(404, {"error": "Datei nicht gefunden"})
+        if path.path.startswith("/tree-assets/"):
+            file = TREE.asset(path.path[len("/tree-assets/"):])
+            if not file:
+                return self._json(404, {"error": "not found"})
+            return self._bytes(file.read_bytes(), mimetypes.guess_type(file.name)[0] or "application/octet-stream")
+        return super().do_GET()
+
+    def _bytes(self, body: bytes, ctype: str):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_image(self, name: str):
+        file = IMAGE_DIR / name
+        if not IMAGE_NAME.match(name) or not file.is_file():
+            return self._json(404, {"error": "Bild nicht gefunden"})
+        body = file.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", mimetypes.guess_type(name)[0] or "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        global _last_request
+        _last_request = time.time()
+        if not self._host_ok():
+            return self._json(403, {"error": "forbidden"})
+        if self.path == "/api/log/reload":
+            LOG.reload()
+            return self._json(200, {"ok": True})
+        if self.path == "/api/update/install":
+            try:
+                result = UPDATER.install()
+            except Exception as e:
+                return self._json(500, {"error": str(e)})
+            self._json(200, result)
+            restart_later()
+            return
+        if self.path != "/api/images":
+            return self._json(404, {"error": "not found"})
+        ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        length = int(self.headers.get("Content-Length", 0))
+        if ctype not in IMAGE_TYPES:
+            return self._json(415, {"error": "Nur PNG, JPG, WebP oder GIF"})
+        if not 0 < length <= MAX_IMAGE_BYTES:
+            return self._json(413, {"error": "Bild ist zu groß (max. 25 MB)"})
+        try:
+            return self._json(200, {"file": save_image(self.rfile.read(length), ctype)})
+        except OSError as e:
+            return self._json(500, {"error": f"Bild konnte nicht gespeichert werden: {e}"})
+
+    def do_PUT(self):
+        global _last_request
+        _last_request = time.time()
+        if not self._host_ok():
+            return self._json(403, {"error": "forbidden"})
+        if self.path.startswith("/api/builds/file?"):
+            # Build-Datei in den BuildPlanner-Ordner des Spiels schreiben (PUT → Browser schickt das nie von fremden Seiten)
+            name = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("name", [""])[0]
+            length = int(self.headers.get("Content-Length", 0))
+            try:
+                return self._json(200, {"file": buildplanner.write(name, self.rfile.read(length))})
+            except FileNotFoundError as e:
+                return self._json(409, {"error": str(e)})
+            except (ValueError, OSError) as e:
+                return self._json(400, {"error": str(e)})
+        if self.path != "/api/data":
+            return self._json(404, {"error": "not found"})
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            data, base = payload["data"], payload.get("base")
+        except (ValueError, KeyError):
+            return self._json(400, {"error": "ungültige Daten"})
+        with _write_lock:
+            current = file_version()
+            if base is not None and base != current and not payload.get("force"):
+                # Datei wurde inzwischen von außen geändert (z. B. OneDrive-Sync vom Laptop)
+                return self._json(409, {"error": "conflict", "version": current})
+            try:
+                return self._json(200, {"version": write_data(data)})
+            except OSError as e:
+                return self._json(500, {"error": f"Speichern fehlgeschlagen: {e}"})
+
+
+def server_running() -> bool:
+    try:
+        with urllib.request.urlopen(URL + "api/ping", timeout=1) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def open_window():
+    candidates = []
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"),
+                 os.environ.get("LOCALAPPDATA")):
+        if base:
+            candidates.append(Path(base) / "Microsoft/Edge/Application/msedge.exe")
+            candidates.append(Path(base) / "Google/Chrome/Application/chrome.exe")
+    for exe in candidates:
+        if exe.exists():
+            subprocess.Popen([str(exe), f"--app={URL}", "--window-size=1440,900"])
+            return
+    webbrowser.open(URL)
+
+
+def restart_later():
+    """Nach einem Update: Server beenden und neu starten. Das offene Fenster lädt sich selbst neu."""
+    def go():
+        time.sleep(0.5)
+        SERVER.shutdown()
+        SERVER.server_close()
+        args = [a for a in sys.argv[1:] if a != "--restart"]
+        if "--no-window" not in args:
+            args.append("--restart")  # kein zweites Fenster, aber Leerlauf-Ende wie gewohnt
+        subprocess.Popen([sys.executable, str(ROOT / "server.py"), *args], cwd=str(ROOT))
+        os._exit(0)
+    threading.Thread(target=go, daemon=True).start()
+
+
+def bind_server():
+    """Port kann nach einem Neustart noch kurz belegt sein → ein paar Sekunden lang erneut versuchen."""
+    for attempt in range(20):
+        try:
+            return ThreadingHTTPServer((HOST, PORT), Handler)
+        except OSError:
+            if attempt == 19:
+                raise
+            time.sleep(0.5)
+
+
+def idle_watchdog(server):
+    while True:
+        time.sleep(60)
+        if time.time() - _last_request > IDLE_EXIT_SECONDS:
+            server.shutdown()
+            return
+
+
+def main():
+    no_window = "--no-window" in sys.argv or "--restart" in sys.argv
+    if "--restart" not in sys.argv and server_running():
+        if not no_window:
+            open_window()
+        return
+    global LOG
+    cleanup_images()
+    mimetypes.add_type("image/webp", ".webp")
+    LOG = LogWatcher(DATA_FILE)
+    TREE.start_background_checks()  # neuer Baum von GGG (z. B. zu 1.0) wird automatisch geladen
+    global SERVER
+    server = SERVER = bind_server()
+    print(f"PoE2 Companion läuft auf {URL}  (Daten: {DATA_FILE})")
+    if not no_window:
+        threading.Timer(0.3, open_window).start()
+    if "--no-window" not in sys.argv:
+        threading.Thread(target=idle_watchdog, args=(server,), daemon=True).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

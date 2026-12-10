@@ -1,0 +1,262 @@
+'use strict';
+/* Spielprotokoll: liest über den Server die Client.txt von PoE2 mit (nur lesen). */
+
+const LOG = { status: null, state: null, events: [], lastId: 0, loaded: false, tab: 'feed', seenTrade: 0 };
+const dismissed = new Set(JSON.parse(localStorage.getItem('poe2c.dismissedTrades') || '[]'));
+
+const tradeKey = (e) => `${e.t}|${e.who}|${e.item}`;
+const parseT = (t) => new Date(t);
+const timeOf = (t) => parseT(t).toLocaleTimeString(LOCALE(), { hour: '2-digit', minute: '2-digit' });
+const dayOf = (t) => parseT(t).toLocaleDateString(LOCALE(), { weekday: 'long', day: '2-digit', month: '2-digit' });
+
+function dur(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '–';
+  const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h} h ${String(m).padStart(2, '0')} min` : m ? `${m} min ${String(s % 60).padStart(2, '0')} s` : `${s % 60} s`;
+}
+function ago(t) {
+  const ms = Date.now() - parseT(t);
+  const d = dur(ms).replace(/ \d+ s$/, '');
+  return ms < 60000 ? L('gerade eben', 'just now') : L(`vor ${d}`, `${d} ago`);
+}
+
+async function pollLog() {
+  try {
+    const r = await fetch('/api/log?since=' + LOG.lastId);
+    const j = await r.json();
+    const reset = j.lastId < LOG.lastId;   // Server hat neu eingelesen
+    if (reset) { LOG.events = []; LOG.lastId = 0; return pollLog(); }
+    const fresh = LOG.loaded ? j.events : [];
+    LOG.events = LOG.events.concat(j.events).slice(-3000);
+    LOG.status = j.status; LOG.state = j.state; LOG.lastId = j.lastId;
+    if (!LOG.loaded) { LOG.loaded = true; LOG.seenTrade = j.lastId; }
+    for (const e of fresh) {
+      if (e.type === 'whisper' && e.dir === 'in' && e.trade) {
+        toast(L(`Handelsanfrage von ${e.who}: ${e.item} für ${e.price}`, `Trade request from ${e.who}: ${e.item} for ${e.price}`), { label: L('/invite kopieren', 'Copy /invite'), ms: 15000, fn: () => copyCmd(`/invite ${e.who}`) });
+      }
+    }
+    if (j.events.length || !LOG.rendered) refreshLogViews();
+  } catch { /* Server kurz weg – syncCheck zeigt das an */ }
+}
+
+function refreshLogViews() {
+  LOG.rendered = true;
+  if (!D) return;
+  if (!$('#modal-root').children.length && !query) {
+    if (view.type === 'log') renderLog($('#content'));
+    else if (view.type === 'home') renderContent();
+  }
+  renderSidebar();
+}
+
+(function loop() {
+  const fast = !document.hidden && (view.type === 'log' || view.type === 'home');
+  pollLog().finally(() => setTimeout(loop, fast ? 1500 : 8000));
+})();
+setInterval(() => $$('[data-since]').forEach((el) => { el.textContent = dur(Date.now() - parseT(el.dataset.since)); }), 1000);
+
+async function copyCmd(text) {
+  try { await navigator.clipboard.writeText(text); toast(L(`„${text}“ kopiert – im Spiel mit Strg+V einfügen`, `“${text}” copied – paste it in game with Ctrl+V`)); }
+  catch { toast(L('Kopieren nicht möglich', 'Copying failed')); }
+}
+
+/* ---------------------------------------------------------- Auswertung */
+function sessionEvents() {
+  const s = LOG.state?.sessionStart;
+  return s ? LOG.events.filter((e) => e.t >= s) : LOG.events;
+}
+
+function characters() {
+  const map = new Map();
+  for (const e of LOG.events) {
+    if (e.type !== 'level') continue;
+    if (!map.has(e.character)) map.set(e.character, { name: e.character, cls: e.cls, levels: [] });
+    map.get(e.character).levels.push({ t: e.t, level: e.level });
+  }
+  return [...map.values()].sort((a, b) => b.levels.at(-1).t.localeCompare(a.levels.at(-1).t));
+}
+
+/** Aktive Zeit: Lücken über 10 Minuten zwischen Ereignissen zählen als Pause */
+function activeTime(from, to) {
+  const ts = LOG.events.filter((e) => e.t >= from && e.t <= to).map((e) => +parseT(e.t));
+  let sum = 0;
+  for (let i = 1; i < ts.length; i++) { const gap = ts[i] - ts[i - 1]; if (gap < 600000) sum += gap; }
+  return sum;
+}
+
+/* ---------------------------------------------------------- Ansicht */
+const EV = {
+  zone: { ic: 'map', color: '#5b8def' }, level: { ic: 'up', color: '#57c28d' }, death: { ic: 'skull', color: '#e0645f' },
+  whisper: { ic: 'chat', color: '#a77bf3' }, trade: { ic: 'coins', color: '#d6a84e' }, session: { ic: 'activity', color: '#7f838c' },
+  joined: { ic: 'plus', color: '#7f838c' },
+};
+
+function statusBox() {
+  const st = LOG.status;
+  if (!st) return `<div class="log-status">${L('Verbinde …', 'Connecting …')}</div>`;
+  if (st.found) return `<div class="log-status ok" title="${esc(st.path)}">${icon('check')}<span>${L('Liest mit', 'Reading')}: <code>${esc(st.path)}</code>${st.autodetected ? L(' (automatisch gefunden)', ' (found automatically)') : ''}</span></div>`;
+  return `<div class="log-status warn">${icon('x')}<span>${L(`<b>Client.txt nicht gefunden</b> auf diesem Gerät (${esc(st.host)}).
+    Ist PoE2 hier installiert? Dann trag den Pfad in den <a href="#" data-action="settings">Einstellungen</a> ein –`,
+    `<b>Client.txt not found</b> on this device (${esc(st.host)}).
+    Is PoE2 installed here? Then enter its path in <a href="#" data-action="settings">Settings</a> –`)}
+    ${L('meist', 'usually')} <code>…\\Path of Exile 2\\logs\\Client.txt</code>.</span></div>`;
+}
+
+function liveCards() {
+  const s = LOG.state || {};
+  const ses = sessionEvents();
+  const deaths = ses.filter((e) => e.type === 'death').length;
+  const lv = ses.filter((e) => e.type === 'level');
+  return `<div class="live-cards">
+    <div class="live-card"><span class="lc-label">${L('Charakter', 'Character')}</span>
+      <b>${esc(s.character || '–')}</b><small>${s.class ? `${esc(s.class)} · Level ${s.level}` : L('Noch kein Level-Up im Log', 'No level-up in the log yet')}</small></div>
+    <div class="live-card"><span class="lc-label">${L('Gebiet', 'Zone')}</span>
+      <b>${esc(s.zone || '–')}</b><small>${s.areaLevel ? `${L('Gebietsstufe', 'Area level')} ${s.areaLevel} · ` : ''}${s.zoneSince ? `${L('seit', 'for')} <span data-since="${s.zoneSince}">${dur(Date.now() - parseT(s.zoneSince))}</span>` : ''}</small></div>
+    <div class="live-card"><span class="lc-label">${L('Sitzung', 'Session')}</span>
+      <b>${s.sessionStart ? `<span data-since="${s.sessionStart}">${dur(Date.now() - parseT(s.sessionStart))}</span>` : '–'}</b>
+      <small>${lv.length} Level-Ups · ${deaths} ${deaths === 1 ? L('Tod', 'death') : L('Tode', 'deaths')}</small></div>
+  </div>`;
+}
+
+function feedHTML() {
+  const list = LOG.events.filter((e) => e.type !== 'joined').slice(-250).reverse();
+  if (!list.length) return emptyBox(L('Noch keine Ereignisse', 'No events yet'), L('Sobald du spielst, erscheinen hier Gebiete, Level-Ups, Tode und Nachrichten.', 'Once you play, zones, level-ups, deaths and messages show up here.'), false);
+  let html = '', day = '';
+  list.forEach((e, i) => {
+    const d = dayOf(e.t);
+    if (d !== day) { html += `<div class="feed-day">${d}</div>`; day = d; }
+    const meta = EV[e.type] || EV.session;
+    let text = '';
+    if (e.type === 'zone') {
+      const next = list[i - 1] && list.slice(0, i).reverse().find((x) => x.type === 'zone' || x.type === 'session');
+      text = `<b>${esc(e.zone)}</b>${e.areaLevel ? ` <span class="muted">${L('Stufe', 'Level')} ${e.areaLevel}</span>` : ''}
+        ${next ? `<span class="muted"> · ${dur(parseT(next.t) - parseT(e.t))}</span>` : ''}`;
+    } else if (e.type === 'level') text = L(`<b>${esc(e.character)}</b> ist jetzt Level <b>${e.level}</b>`, `<b>${esc(e.character)}</b> is now level <b>${e.level}</b>`);
+    else if (e.type === 'death') text = `<b>${esc(e.character)}</b> ${L('ist gestorben', 'died')}${e.zone ? ` in ${esc(e.zone)}` : ''}`;
+    else if (e.type === 'whisper') text = `<span class="muted">${e.dir === 'in' ? L('von', 'from') : L('an', 'to')}</span> <b>${esc(e.who)}</b>: ${esc(e.text)}`;
+    else if (e.type === 'trade') text = e.result === 'accepted' ? L('Handel abgeschlossen', 'Trade completed') : L('Handel abgebrochen', 'Trade cancelled');
+    else if (e.type === 'session') text = L('Spiel gestartet', 'Game started');
+    html += `<div class="feed-row"><span class="feed-time">${timeOf(e.t)}</span>
+      <span class="feed-ic" style="--k:${meta.color}">${icon(meta.ic)}</span><span class="feed-text">${text}</span></div>`;
+  });
+  return `<div class="feed">${html}</div>`;
+}
+
+function tradesHTML() {
+  const trades = LOG.events.filter((e) => e.type === 'whisper' && e.trade && !dismissed.has(tradeKey(e))).reverse();
+  const joined = (e) => LOG.events.some((j) => j.type === 'joined' && j.who === e.who && j.t >= e.t);
+  if (!trades.length) return emptyBox(L('Keine offenen Handelsanfragen', 'No open trade requests'), L('Eingehende und ausgehende Kaufanfragen aus dem Chat landen hier.', 'Incoming and outgoing buy requests from chat show up here.'), false);
+  return `<div class="trades">${trades.slice(0, 60).map((e) => {
+    const incoming = e.dir === 'in';
+    const cmds = incoming
+      ? [['/invite', `/invite ${e.who}`], ['/tradewith', `/tradewith ${e.who}`], [L('Verkauft', 'Sold'), `@${e.who} sorry, already sold`]]
+      : [['/hideout', `/hideout ${e.who}`], [L('Danke', 'Thanks'), `@${e.who} thanks!`]];
+    return `<div class="trade-card ${incoming ? 'in' : 'out'}">
+      <div class="tc-head"><span class="tc-dir">${incoming ? L('Verkauf', 'Sale') : L('Kauf', 'Buy')}</span>
+        <b>${esc(e.who)}</b>${joined(e) ? `<span class="tc-joined">${L('im Gebiet', 'in your area')}</span>` : ''}
+        <span class="muted tc-time">${timeOf(e.t)} · ${ago(e.t)}</span>
+        <button class="icon-btn" data-action="trade-dismiss" data-key="${esc(tradeKey(e))}" title="${L('Erledigt', 'Done')}">${icon('x')}</button></div>
+      <div class="tc-item">${esc(e.item)}</div>
+      <div class="tc-price">${icon('coins')}${esc(e.price)}${e.tab != null ? `<span class="muted"> · ${L(`Truhe „${esc(e.tab)}“, links ${e.left}, oben ${e.top}`, `stash “${esc(e.tab)}”, left ${e.left}, top ${e.top}`)}</span>` : ''}</div>
+      <div class="tc-actions">${cmds.map(([label, cmd]) => `<button class="btn btn-sm" data-action="copy-cmd" data-cmd="${esc(cmd)}" title="${esc(cmd)}">${icon('copy')}${esc(label)}</button>`).join('')}</div>
+    </div>`;
+  }).join('')}</div>
+  <p class="muted small">${L('Die Buttons kopieren den Befehl nur in die Zwischenablage – im Spiel mit Enter, Strg+V, Enter einfügen. Der Companion schickt selbst nichts ans Spiel.', 'The buttons only copy the command to the clipboard – paste it in game with Enter, Ctrl+V, Enter. The companion never sends anything to the game.')}</p>`;
+}
+
+function levelChart(c) {
+  const pts = c.levels;
+  if (pts.length < 2) return '';
+  const t0 = +parseT(pts[0].t), t1 = +parseT(pts.at(-1).t);
+  const maxL = Math.max(...pts.map((p) => p.level)), minL = Math.min(...pts.map((p) => p.level)) - 1;
+  const W = 600, H = 160, x = (t) => ((+parseT(t) - t0) / Math.max(1, t1 - t0)) * (W - 40) + 30, y = (l) => H - 20 - ((l - minL) / Math.max(1, maxL - minL)) * (H - 40);
+  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.level).toFixed(1)}`).join(' ');
+  return `<svg class="level-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <line x1="30" y1="${H - 20}" x2="${W - 10}" y2="${H - 20}" class="axis"/>
+    <text x="4" y="${y(maxL) + 4}">${maxL}</text><text x="4" y="${H - 16}">${minL + 1}</text>
+    <path d="${path}" class="line"/>${pts.map((p) => `<circle cx="${x(p.t).toFixed(1)}" cy="${y(p.level).toFixed(1)}" r="2.5"><title>Level ${p.level} – ${timeOf(p.t)}</title></circle>`).join('')}
+  </svg>`;
+}
+
+function levelsHTML() {
+  const chars = characters();
+  if (!chars.length) return emptyBox(L('Noch keine Level-Ups im Log', 'No level-ups in the log yet'), L('Sobald ein Charakter aufsteigt, siehst du hier seinen Verlauf – praktisch zum Messen deiner Kampagnen-Zeit.', 'Once a character levels up you will see its progress here – handy for timing your campaign.'), false);
+  return chars.map((c) => {
+    const first = c.levels[0], last = c.levels.at(-1);
+    const wall = parseT(last.t) - parseT(first.t);
+    const active = activeTime(first.t, last.t);
+    const rows = c.levels.slice().reverse().slice(0, 40).map((l, i, arr) => {
+      const prev = arr[i + 1];
+      return `<tr><td>Level ${l.level}</td><td>${dayOf(l.t)}, ${timeOf(l.t)}</td><td class="muted">${prev ? `+${dur(parseT(l.t) - parseT(prev.t))}` : ''}</td></tr>`;
+    }).join('');
+    return `<div class="char-block">
+      <div class="char-head"><div><h3>${esc(c.name)}</h3><span class="muted">${esc(c.cls)} · Level ${first.level} → ${last.level}</span></div>
+        <div class="char-stats"><div class="stat"><b>${dur(active)}</b><span>${L('aktive Zeit', 'active time')}</span></div>
+          <div class="stat"><b>${dur(wall)}</b><span>${L('inkl. Pausen', 'incl. breaks')}</span></div></div></div>
+      ${levelChart(c)}
+      <details><summary>${L('Alle Level-Ups', 'All level-ups')}</summary><table class="lv-table">${rows}</table></details>
+    </div>`;
+  }).join('');
+}
+
+function renderLog(el) {
+  const trades = LOG.events.filter((e) => e.type === 'whisper' && e.trade && !dismissed.has(tradeKey(e))).length;
+  const tab = LOG.tab;
+  if (tab === 'trades') LOG.seenTrade = LOG.lastId;
+  const scroll = el.scrollTop;
+  el.innerHTML = pageHead(L('Spielprotokoll', 'Game log'), L('Liest die Log-Datei von PoE2 mit – Gebiete, Level-Ups, Tode und Handelsanfragen. Es wird nichts ans Spiel geschickt.', 'Follows the PoE2 log file – zones, level-ups, deaths and trade requests. Nothing is sent to the game.'),
+    `<div class="seg">
+      <button class="${tab === 'feed' ? 'on' : ''}" data-action="log-tab" data-tab="feed">${L('Verlauf', 'History')}</button>
+      <button class="${tab === 'trades' ? 'on' : ''}" data-action="log-tab" data-tab="trades">${L('Handel', 'Trades')}${trades ? ` (${trades})` : ''}</button>
+      <button class="${tab === 'levels' ? 'on' : ''}" data-action="log-tab" data-tab="levels">Level</button></div>`)
+    + statusBox() + liveCards()
+    + (tab === 'trades' ? tradesHTML() : tab === 'levels' ? levelsHTML() : feedHTML());
+  el.scrollTop = scroll;
+}
+
+PAGES.log = {
+  mount: renderLog,
+  update: renderLog,
+  badge: () => LOG.events.filter((e) => e.id > LOG.seenTrade && e.type === 'whisper' && e.dir === 'in' && e.trade).length || '',
+};
+
+Object.assign(ACTIONS, {
+  'log-tab': (a) => { LOG.tab = a.dataset.tab; renderLog($('#content')); renderSidebar(); },
+  'copy-cmd': (a) => copyCmd(a.dataset.cmd),
+  'trade-dismiss': (a) => {
+    dismissed.add(a.dataset.key);
+    localStorage.setItem('poe2c.dismissedTrades', JSON.stringify([...dismissed].slice(-500)));
+    renderLog($('#content'));
+  },
+});
+
+HOME_WIDGETS.push(() => {
+  const s = LOG.state;
+  if (!LOG.status?.found || !s?.lastLine || Date.now() - parseT(s.lastLine) > 6 * 3600 * 1000) return '';
+  const open = LOG.events.filter((e) => e.type === 'whisper' && e.dir === 'in' && e.trade && !dismissed.has(tradeKey(e)) && Date.now() - parseT(e.t) < 3600000).length;
+  return `<div class="widget" data-action="nav" data-type="log">
+    <div class="widget-head">${icon('activity')}${L('Gerade im Spiel', 'In game now')}</div>
+    <b>${esc(s.character || L('Unbekannter Charakter', 'Unknown character'))}${s.level ? ` · Level ${s.level}` : ''}</b>
+    <small>${esc(s.zone || '')}${s.zoneSince ? ` · ${L('seit', 'for')} <span data-since="${s.zoneSince}">${dur(Date.now() - parseT(s.zoneSince))}</span>` : ''}</small>
+    ${open ? `<span class="widget-badge">${open} ${L(open > 1 ? 'Handelsanfragen' : 'Handelsanfrage', open > 1 ? 'trade requests' : 'trade request')}</span>` : ''}
+  </div>`;
+});
+
+SETTINGS_SECTIONS.push({
+  html: (s) => {
+    const host = LOG.status?.host || '';
+    const auto = LOG.status?.autodetected ? LOG.status.path : '';
+    return `<label class="field"><span>${L('Client.txt von PoE2', 'PoE2 Client.txt')} <small>(${L('nur für dieses Gerät', 'this device only')}${host ? `: ${esc(host)}` : ''})</small></span>
+      <input id="s-logpath" value="${esc(s.logPaths?.[host] || '')}" placeholder="${esc(auto || L('Leer lassen = automatisch suchen', 'Leave empty = search automatically'))}" spellcheck="false">
+      <small>${L('Steht im Spielordner unter <code>logs\\Client.txt</code>. Leer lassen, wenn sie automatisch gefunden wird.', 'Found in the game folder under <code>logs\\Client.txt</code>. Leave empty if it is found automatically.')}</small></label>`;
+  },
+  save: (m, s) => {
+    const host = LOG.status?.host;
+    if (!host) return;
+    const v = $('#s-logpath', m).value.trim().replace(/^"|"$/g, '');
+    s.logPaths ||= {};
+    if ((s.logPaths[host] || '') === v) return;
+    if (v) s.logPaths[host] = v; else delete s.logPaths[host];
+    setTimeout(() => fetch('/api/log/reload', { method: 'POST' }).then(() => { LOG.events = []; LOG.lastId = 0; LOG.loaded = false; }), 1500);
+  },
+});

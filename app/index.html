@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PoE2 Companion</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" data-action="toggle-sidebar" title="Menu" aria-label="Menu" data-icon="menu"></button>
+        <div class="nav-arrows"><button class="icon-btn" data-action="nav-back" title="Back" aria-label="Back" data-icon="left" disabled></button><button class="icon-btn" data-action="nav-fwd" title="Forward" aria-label="Forward" data-icon="right" disabled></button></div>
+        <label class="search">
+          <span class="search-icon" data-icon="search"></span>
+          <input id="search" type="search" placeholder="Search …" autocomplete="off" spellcheck="false">
+          <kbd>Ctrl K</kbd>
+        </label>
+        <button class="btn btn-primary" data-action="new-entry"><span data-icon="plus"></span>New entry</button>
+      </header>
+      <section class="content" id="content"></section>
+    </main>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="offline" class="offline" hidden>
+    <div class="offline-box">
+      <strong>Companion is no longer reachable</strong>
+      <p>The background server has stopped. Restart the companion from its shortcut.</p>
+      <button class="btn" data-action="retry">Try again</button>
+    </div>
+  </div>
+  <script src="app.js"></script>
+  <script src="log.js"></script>
+  <script src="market.js"></script>
+  <script src="tree.js"></script>
+  <script src="build.js"></script>
+  <script src="builds.js"></script>
+  <script src="atlas.js"></script>
+  <script src="craft.js"></script>
+  <script src="datacheck.js"></script>
+  <script src="update.js"></script>
+</body>
+</html>

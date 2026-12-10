@@ -1,0 +1,11 @@
+# Private Dateien – nie ins öffentliche Repo
+data/
+cache/
+CLAUDE.md
+PROJEKTSTAND.md
+.claude/
+update.new/
+update.old/
+__pycache__/
+*.pyc
+*.tmp
