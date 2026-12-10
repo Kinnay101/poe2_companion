@@ -113,9 +113,11 @@ def types():
     return result
 
 
-def leagues():
+def leagues(old=False):
+    """Aktuelle Ligen (mit Preisen bei poe.ninja); old=True: frühere öffentliche Ligen."""
     data = _get(f"{BASE}/data/index-state", LEAGUE_TTL)
-    return [{"name": l["name"], "hardcore": l.get("hardcore", False)} for l in data.get("economyLeagues", [])]
+    return [{"name": l["name"], "hardcore": l.get("hardcore", False)}
+            for l in data.get("oldEconomyLeagues" if old else "economyLeagues", []) if not l.get("isPrivate")]
 
 
 def prices(league: str, kind: str):

@@ -26,7 +26,7 @@ INDEX_URL = "https://repoe-fork.github.io/poe2/"
 ART_URL = "https://cdn.poe2db.tw/image/{path}.webp"
 HEADERS = {"User-Agent": "PoE2-Companion/1.0 (private tool)"}
 TTL = 24 * 3600
-VERSION = 2
+VERSION = 3
 POE2DB = "https://poe2db.tw"
 MASTER_ITEM = re.compile(r'<div class="col">.*?<img[^>]*src="https://cdn\.poe2db\.tw/image/(Art/2DArt/[^"]+)\.webp".*?'
                          r'justify-content-between">\s*(.*?)\s*<span>(.*?)\s+T(\d)</span></div>\s*<div class="magicitem">(.*?)</div>', re.S)
@@ -51,6 +51,13 @@ def _html_text(s: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", s)).strip()
 
 
+def _opt_text(t: str) -> str:
+    """Optionstext von poe2db säubern: interne Stat-IDs (<span class="secondary">map ritual … 20</span>) weg, <br> → Leerzeichen, HTML raus."""
+    t = re.sub(r"<span[^>]*class=[\"']secondary[\"'][^>]*>.*?</span>", "", t, flags=re.S)
+    t = re.sub(r"<br\s*/?>", " ", t)
+    return re.sub(r"\s+", " ", _html_text(MARKUP.sub(r"\1", t))).strip()
+
+
 def fetch_variants() -> dict:
     """Optionen der Auswahl-Knoten aus dem Atlas-Planer von poe2db: {hash: [text, …]}"""
     page = _fetch(POE2DB + "/us/atlas-skill-tree/", timeout=20).decode("utf-8", "replace")
@@ -63,7 +70,7 @@ def fetch_variants() -> dict:
     out = {}
     for h, n in (data.get("nodes") or {}).items():
         if isinstance(n, dict) and n.get("variantEffects"):
-            out[str(h)] = [" / ".join(MARKUP.sub(r"\1", t) for t in v.get("stats", [])) for v in n["variantEffects"]]
+            out[str(h)] = [" / ".join(x for x in (_opt_text(t) for t in v.get("stats", [])) if x) for v in n["variantEffects"]]
     return out
 
 

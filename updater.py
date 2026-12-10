@@ -1,6 +1,6 @@
 """Updates für installierte Kopien: neueste Version (Git-Tag vX.Y.Z) von GitHub laden und Programmdateien ersetzen.
 
-- Fragt höchstens alle 6 Std. https://api.github.com/repos/<REPO>/tags (ohne persönliche Daten, ohne Konto).
+- Fragt höchstens einmal pro Stunde https://api.github.com/repos/<REPO>/tags (ohne persönliche Daten, ohne Konto).
 - Lädt den Quellcode des Tags als ZIP (`/zipball/<tag>`); „Was ist neu“ = Commit-Text der Version.
 - Die Entwickler-Kopie (CLAUDE.md oder .git im Ordner) aktualisiert sich nie selbst.
 - Ersetzt nur Programmdateien (app/, tools/, *.py, README.md, Install.bat). data/ und cache/ bleiben unberührt.
@@ -23,7 +23,7 @@ import version
 
 API = os.environ.get("POE2C_UPDATE_API", "https://api.github.com").rstrip("/")  # zum Testen umbiegbar
 HEADERS = {"User-Agent": "PoE2-Companion/1.0 (private tool)", "Accept": "application/vnd.github+json"}
-CHECK_EVERY = 6 * 3600
+CHECK_EVERY = 3600  # 2 Anfragen pro Prüfung; GitHub erlaubt ohne Konto 60 pro Stunde und Anschluss
 MAX_ZIP = 50 * 1024 * 1024
 TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 TOP_FILES = re.compile(r"^([A-Za-z0-9_]+\.py|README\.md|Install\.bat|LICENSE)$")

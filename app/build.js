@@ -85,6 +85,7 @@ function buildToPlan(build, file = '') {
   else if (Object.keys(gear).length) plan.gear = gear;
   if (typeof extra?.notes === 'string' && extra.notes) plan.notes = extra.notes;
   if (Array.isArray(extra?.tags) && extra.tags.length) plan.tags = extra.tags.map(String);
+  if (extra?.atlas && typeof extra.atlas === 'object' && window.ATLAS) plan.atlasCode = extra.atlas;   // wird in addPlan zum Atlas-Plan
   if (plan.meta.raw) delete plan.meta.raw.companion;
   return { plan, unknown };
 }
@@ -111,11 +112,22 @@ function planToBuild(p) {
   if (raw.description || p.meta?.desc) build.description = raw.description || p.meta.desc;
   if (p.asc) build.ascendancy = p.asc;
   build.passives = passives;
-  // Gems und Ausrüstung unverändert aus der importierten Datei übernehmen
-  if (raw.skills) build.skills = raw.skills;
+  // Gems aus dem Plan (in der App bearbeitbar), Ausrüstung aus dem Plan oder unverändert aus der importierten Datei
+  if (p.skills?.length) build.skills = p.skills.map((sk) => gemToFile(sk, (sk.supports || []).map((su) => gemToFile(su))));
+  else if (raw.skills) build.skills = raw.skills;
   if (p.gear && Object.keys(p.gear).length) build.inventory_slots = gearToSlots(p.gear);
   else if (raw.inventory_slots) build.inventory_slots = raw.inventory_slots;
   return build;
+}
+
+/** Gem → Eintrag der Build-Datei (nur die ID, wenn sonst nichts dran ist) */
+function gemToFile(g, supports) {
+  const o = { id: g.id };
+  const iv = ivToFile(g.lv);
+  if (iv != null) o.level_interval = iv;
+  if (g.text) o.additional_text = g.text;
+  if (supports?.length) o.support_skills = supports;
+  return Object.keys(o).length === 1 ? g.id : o;
 }
 
 const SLOT_IDS = { Weapon1: 'Weapon1', Offhand1: 'Offhand1', Weapon2: 'Weapon2', Offhand2: 'Offhand2', Helm: 'Helm', BodyArmour: 'BodyArmour',
@@ -151,7 +163,8 @@ const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '
 /** POE2C2: komprimierte Build-Datei – enthält auch Level-Bereiche, Gems und Ausrüstung */
 async function planCode(p) {
   // Code für den Companion: zusätzlich die komplette Ausrüstung, Notizen und Stichworte (die Datei fürs Spiel bleibt im offiziellen Format)
-  const extra = { gear: p.gear, notes: p.notes, tags: p.tags };
+  const atlas = p.atlas && D.atlas?.find((a) => a.id === p.atlas);
+  const extra = { gear: p.gear, notes: p.notes, tags: p.tags, atlas: atlas && window.ATLAS ? ATLAS.toCode(atlas) : undefined };
   return 'POE2C2:' + toB64(await deflate(JSON.stringify({ ...planToBuild(p), companion: extra })));
 }
 async function parsePlanCode(code) {
@@ -170,6 +183,10 @@ async function parsePlanCode(code) {
 function addPlan({ plan, unknown }) {
   // gleicher Dateiname aus dem Spielordner → bestehenden Plan aktualisieren statt doppelt anlegen
   const old = plan.meta?.file && D.trees.find((t) => t.meta?.file === plan.meta.file);
+  if (plan.atlasCode) { const a = ATLAS.fromCode(plan.atlasCode); (D.atlas ||= []).push(a); plan.atlas = a.id; }
+  else if (old?.atlas) plan.atlas = old.atlas;
+  delete plan.atlasCode;
+  if (TREE.adj) plan.nodes = connectOrder(plan);   // ältere Codes: Weg rückwärts gespeichert
   if (old) { plan.id = old.id; D.trees[D.trees.indexOf(old)] = plan; } else D.trees.push(plan);
   TREE.planId = plan.id;
   TREE.level = plan.lv ? 1 : null; TREE.follow = false;

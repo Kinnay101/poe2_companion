@@ -21,6 +21,8 @@ const ICONS = {
   play: '<path d="M8 5v14l11-7z"/>',
   trade: '<path d="M12 3v18M7 21h10M4 7h16M4 7l-2.5 6a2.5 2.5 0 0 0 5 0zM20 7l-2.5 6a2.5 2.5 0 0 0 5 0z"/>',
   code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>',
+  filter: '<path d="M4 5h16l-6 7.5V19l-4-2v-4.5z"/>',
+  sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7"/>',
   grip: '<circle cx="9" cy="6" r=".9"/><circle cx="15" cy="6" r=".9"/><circle cx="9" cy="12" r=".9"/><circle cx="15" cy="12" r=".9"/><circle cx="9" cy="18" r=".9"/><circle cx="15" cy="18" r=".9"/>',
   download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
@@ -92,11 +94,16 @@ function kindIcon(info) {
   return esc(info.letter || '');
 }
 
-/** Trade-Links optional auf die eingestellte Liga umbiegen */
+/** Trade-Links: leere Suche/Tausch in der eingestellten Liga öffnen; gespeicherte Suchen optional auf die Liga umbiegen */
 function effectiveUrl(url) {
   const info = linkInfo(url);
   const s = D.settings;
-  if (info.kind !== 'trade' || !s.rewriteTrade || !s.league || !info.league || info.league === s.league) return url;
+  if (info.kind !== 'trade') return url;
+  const u0 = new URL(url), p0 = u0.pathname.split('/').filter(Boolean);
+  const league = encodeURIComponent(s.league || info.league || 'Standard');
+  if (p0[1] !== 'exchange' && p0.length <= 4 && (!p0[1] || p0[1] === 'search')) return `${u0.origin}/trade2/search/poe2/${league}`;   // ohne Suche im Link: Formular leer, nichts wird sofort gesucht
+  if (p0[1] === 'exchange' && p0.length <= 4) return `${u0.origin}/trade2/exchange/poe2/${league}`;
+  if (!s.rewriteTrade || !s.league || !info.league || info.league === s.league) return url;
   const u = new URL(url);
   const parts = u.pathname.split('/');
   parts[4] = encodeURIComponent(s.league);
@@ -136,7 +143,8 @@ let dataFile = '';
 let view = history.state?.view || { type: 'home' };
 localStorage.removeItem('poe2c.view');   // früher gemerkt – wird nicht mehr benutzt
 let query = '';
-let tagFilter = null;
+let tagFilter = [];   // gewählte Tags (alle müssen passen)
+let tagsOpen = false;   // Tag-Leiste ausgeklappt
 
 function defaultData() {
   return {
@@ -261,10 +269,11 @@ async function syncCheck() {
 /* ================================================================ Rendering */
 function setView(v) {
   view = v;
-  tagFilter = null;
+  tagFilter = []; tagsOpen = false;
   $('#sidebar').classList.remove('open');
   render();
   navPush();
+  if (NAV[navArea()]) { delete NAV[navArea()].from; navSave(); navButtons(); }   // normal geöffnet → kein Rücksprung
   $('#content').scrollTop = 0;
   if (v.type === 'todos') $('[data-form="todo"] input')?.focus();
 }
@@ -299,12 +308,27 @@ function navPush() {
   }
   navSave(); navButtons();
 }
+/** Sprung in eine Kategorie von einer Karte aus: „Zurück“ führt am Anfang wieder dorthin, woher man kam */
+function gotoCategory(id) {
+  const from = { view, tags: [...tagFilter] };
+  setView({ type: 'cat', id });
+  NAV[navArea()].from = from; navSave(); navButtons();
+}
 function navGo(d) {
-  const a = NAV[navArea()], st = a?.list[a.i + d];
+  const a = NAV[navArea()];
+  if (d < 0 && a?.i <= 0 && a.from) {   // Rücksprung zur Liste, von der aus die Kategorie geöffnet wurde
+    const f = a.from; delete a.from;
+    closeModal();
+    view = f.view; tagFilter = f.tags || []; tagsOpen = false;
+    render(); $('#content').scrollTop = 0;
+    navSave(); navButtons();
+    return;
+  }
+  const st = a?.list[a.i + d];
   if (!st) return;
   a.i += d;
   closeModal();
-  view = st.view; tagFilter = null;
+  view = st.view; tagFilter = []; tagsOpen = false;
   if (st.sub != null) PAGES[view.type]?.navSet?.(st.sub);
   render();
   $('#content').scrollTop = 0;
@@ -313,7 +337,7 @@ function navGo(d) {
 function navButtons() {
   const a = NAV[navArea()];
   const b = $('[data-action="nav-back"]'), f = $('[data-action="nav-fwd"]');
-  if (b) b.disabled = !a || a.i <= 0;
+  if (b) b.disabled = !a || (a.i <= 0 && !a.from);
   if (f) f.disabled = !a || a.i >= a.list.length - 1;
 }
 // Maustasten 4/5 und Alt+←/→: eigener Verlauf statt Browser-Verlauf
@@ -357,7 +381,7 @@ function renderSidebar() {
   };
   $('#sidebar').innerHTML = `
     <div class="brand"><img src="icon.svg" alt="">
-      <div><div class="brand-name">PoE2 Companion</div>
+      <div><div class="brand-name">PoE2 Companion${BRAND_EXTRA.map((f) => f()).join('')}</div>
       <div class="brand-sub">${D.settings.league ? `${L('Liga', 'League')}: <b>${esc(D.settings.league)}</b>` : 'Path of Exile 2'}</div></div>
     </div>
     ${nav('home', L('Übersicht', 'Overview'), 'home')}
@@ -383,13 +407,15 @@ function renderSidebar() {
     }).join('')}
     <div class="sidebar-foot">
       <button class="nav-item" data-action="settings">${icon('settings')}<span>${L('Einstellungen', 'Settings')}</span></button>
-      <div id="save-state" class="save-state">${L('Alles gespeichert', 'All saved')}</div>
+      <div class="foot-row"><div id="save-state" class="save-state">${L('Alles gespeichert', 'All saved')}</div>${SIDEBAR_FOOT.map((f) => f()).join('')}</div>
     </div>`;
 }
 
 /* Zusatz-Seiten (log.js, market.js, tree.js) melden sich hier an:
    PAGES[typ] = { mount(el), update?(el), unmount?(), badge?(), full? } */
 const PAGES = {};
+const BRAND_EXTRA = [];      // Funktionen, die HTML neben dem App-Namen oben links liefern (z. B. Update-Knopf)
+const SIDEBAR_FOOT = [];     // Funktionen, die HTML unten in der Seitenleiste neben „Alles gespeichert“ liefern (Version/Patch notes)
 const HOME_WIDGETS = [];      // Funktionen, die HTML für die Übersicht liefern
 const SETTINGS_SECTIONS = []; // { html(settings), save(modal, settings) }
 let mountedPage = null;
@@ -423,9 +449,20 @@ function sortSeg() {
     <button class="${s === 'az' ? 'on' : ''}" data-action="sort" data-sort="az">A–Z</button></div>`;
 }
 
-function filterBar() {
-  return tagFilter ? `<div class="filter-bar">${L('Gefiltert nach', 'Filtered by')}
-    <button class="filter-chip" data-action="clear-tag">#${esc(tagFilter)} ${icon('x')}</button></div>` : '';
+/** Tag-Leiste über den Karten: alle Tags der Liste mit Anzahl, Klick = filtern (mehrere = alle müssen passen) */
+function filterBar(all, shown) {
+  const count = new Map();
+  for (const e of shown) for (const t of e.tags) count.set(t, (count.get(t) || 0) + 1);
+  const total = new Set(all.flatMap((e) => e.tags));
+  if (!total.size) return '';
+  const tags = [...count.entries()].filter(([t]) => !tagFilter.includes(t)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const MAX = 12, more = tags.length - MAX;
+  const vis = tagsOpen ? tags : tags.slice(0, MAX);
+  return `<div class="filter-bar"><span class="fb-label">${icon('filter')}${L('Tags', 'Tags')}</span>
+    ${tagFilter.map((t) => `<button class="filter-chip on" data-action="tag" data-tag="${esc(t)}" title="${L('Filter entfernen', 'Remove filter')}">#${esc(t)} ${icon('x')}</button>`).join('')}
+    ${vis.map(([t, n]) => `<button class="filter-chip ${t === 'Inhalt fehlt' ? 'warn' : ''}" data-action="tag" data-tag="${esc(t)}">#${esc(t)} <span class="n">${n}</span></button>`).join('')}
+    ${more > 0 ? `<button class="filter-more" data-action="tags-more">${tagsOpen ? L('weniger', 'less') : L(`+ ${more} weitere`, `+ ${more} more`)}</button>` : ''}
+    ${tagFilter.length ? `<button class="filter-more" data-action="clear-tag">${L('Alle Filter löschen', 'Clear filters')}</button>` : ''}</div>`;
 }
 
 function emptyBox(title, text, withButton = true) {
@@ -453,7 +490,8 @@ function listPage() {
       </div>
       <button class="btn btn-sm" data-action="edit-cat" data-id="${c.id}">${icon('edit')}${L('Bearbeiten', 'Edit')}</button>`, c.color);
   }
-  if (tagFilter) list = list.filter((e) => e.tags.includes(tagFilter));
+  const all = list;
+  if (tagFilter.length) list = list.filter((e) => tagFilter.every((t) => e.tags.includes(t)));
   list = sortEntries(list);
   const body = !list.length
     ? emptyBox(L('Noch nichts hier', 'Nothing here yet'), view.type === 'pinned'
@@ -461,7 +499,8 @@ function listPage() {
       : L('Lege einen Eintrag an – oder füge einfach einen Link mit Strg+V ein.', 'Create an entry – or simply paste a link with Ctrl+V.'), view.type !== 'pinned')
     : layout === 'tiles' ? `<div class="tiles">${list.map(tileHTML).join('')}</div>`
       : `<div class="cards">${list.map(cardHTML).join('')}</div>`;
-  return head + filterBar() + body;
+  const empty = !list.length && tagFilter.length ? emptyBox(L('Kein Eintrag mit diesen Tags', 'No entry with these tags'), L('Entferne einen Filter oben.', 'Remove a filter above.'), false) : null;
+  return head + filterBar(all, list) + (empty || body);
 }
 
 function searchPage() {
@@ -580,7 +619,9 @@ function cardHTML(e) {
   return `<article class="card" style="--c:${c?.color || '#7f838c'}">
     <div class="card-body">
       <div class="card-top">
-        <span class="card-cat">${esc(c?.name || L('Ohne Kategorie', 'No category'))}</span>
+        ${c && !(view.type === 'cat' && view.id === c.id)
+          ? `<button class="card-cat link" data-action="goto-cat" data-id="${c.id}" title="${L('Kategorie öffnen', 'Open category')}">${esc(c.name)}</button>`
+          : `<span class="card-cat">${esc(c?.name || L('Ohne Kategorie', 'No category'))}</span>`}
         <div class="card-actions">
           <button class="icon-btn ${e.pinned ? 'on' : ''}" data-action="pin" data-id="${e.id}" title="${L('Favorit', 'Favourite')}">${icon('star')}</button>
           <button class="icon-btn" data-action="edit" data-id="${e.id}" title="${L('Bearbeiten', 'Edit')}">${icon('edit')}</button>
@@ -673,6 +714,16 @@ function openModal(html, { small = false, onKey } = {}) {
   return backdrop.firstElementChild;
 }
 function closeModal() { const r = $('#modal-root'); r.innerHTML = ''; r._onKey = null; r.onclick = null; }
+/** Rückfrage vor folgenreichen Aktionen (z. B. Baum zurücksetzen). Enter = ja, Esc/✕/Abbrechen = nein. */
+function askConfirm({ title, text = '', ok = L('Ja', 'Yes'), danger = true }, onOk) {
+  const m = openModal(`${modalHead(esc(title))}<div class="modal-body">${text ? `<p>${esc(text)}</p>` : ''}</div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
+    <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" id="cf-ok">${esc(ok)}</button></div>`,
+  { small: true, onKey: (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); go(); } } });
+  const go = () => { closeModal(); onOk(); };
+  $('#cf-ok', m).onclick = go;
+  $('#cf-ok', m).focus();
+}
 const modalHead = (title) => `<div class="modal-head"><h2>${title}</h2><button class="icon-btn" data-action="close-modal" title="${L('Schließen', 'Close')}">${icon('x')}</button></div>`;
 
 async function autoLabel(url) {
@@ -931,16 +982,30 @@ function openCategory(cat) {
   $('#c-name', m).focus();
 }
 
+/** Optionen der Liga-Auswahl: aktuelle Ligen, frühere, die gespeicherte (falls nicht dabei), „Andere …“ */
+function leagueOptions(cur, j) {
+  const opt = (name) => `<option value="${esc(name)}" ${name === cur ? 'selected' : ''}>${esc(name)}</option>`;
+  const now = (j?.leagues || []).map((l) => l.name), old = (j?.old || []).map((l) => l.name).filter((n) => !now.includes(n));
+  const known = [...now, ...old];
+  return `${!cur ? `<option value="" selected>${L('– keine –', '– none –')}</option>` : ''}
+    ${cur && !known.includes(cur) ? opt(cur) : ''}
+    ${now.length ? `<optgroup label="${L('Aktuelle Ligen', 'Current leagues')}">${now.map(opt).join('')}</optgroup>` : ''}
+    ${old.length ? `<optgroup label="${L('Frühere Ligen', 'Previous leagues')}">${old.map(opt).join('')}</optgroup>` : ''}
+    ${!j ? `<option disabled>${L('Lade Ligen …', 'Loading leagues …')}</option>` : ''}
+    <option value="__other">${L('Andere …', 'Other …')}</option>`;
+}
+
 function openSettings() {
   const s = D.settings;
   const m = openModal(`
     ${modalHead(L('Einstellungen', 'Settings'))}
     <div class="modal-body">
-      <label class="field"><span>${L('Sprache', 'Language')} · Language</span>
+      <label class="field"><span>${L('Sprache · Language', 'Language · Sprache')}</span>
         <select class="select" id="s-lang"><option value="en" ${s.lang !== 'de' ? 'selected' : ''}>English</option><option value="de" ${s.lang === 'de' ? 'selected' : ''}>Deutsch</option></select></label>
       <label class="field"><span>${L('Aktuelle Liga', 'Current league')}</span>
-        <input id="s-league" value="${esc(s.league)}" placeholder="${L('z. B. Standard oder der Name der neuen Liga', 'e.g. Standard or the name of the new league')}">
-        <small>${L('So heißt die Liga in der Adresse der Trade-Seite (z. B. „Standard“, „Hardcore“ oder der Name der neuen Liga).', 'The league name as used in the trade site address (e.g. “Standard”, “Hardcore” or the new league’s name).')}</small></label>
+        <select class="select" id="s-league-sel">${leagueOptions(s.league, null)}</select>
+        <input id="s-league" value="${esc(s.league)}" placeholder="${L('Name der Liga, wie auf der Trade-Seite', 'League name as on the trade site')}" hidden>
+        <small id="s-league-hint">${L('Liste von poe.ninja (aktuelle Ligen zuerst). Fehlt eine neue Liga noch, „Andere …“ wählen und den Namen eintippen.', 'List from poe.ninja (current leagues first). If a new league is still missing, choose “Other …” and type its name.')}</small></label>
       <label class="toggle"><input type="checkbox" id="s-rewrite" ${s.rewriteTrade ? 'checked' : ''}><span class="knob"></span>
         ${L('Gespeicherte Trade-Suchen automatisch in der aktuellen Liga öffnen', 'Open saved trade searches in the current league')}</label>
       ${SETTINGS_SECTIONS.map((sec) => sec.html(s)).join('')}
@@ -966,7 +1031,7 @@ function openSettings() {
     if (a.dataset.action === 'settings-save') {
       if (s.lang !== $('#s-lang', m).value) { mountedPage?.unmount?.(); mountedPage = null; }
       s.lang = $('#s-lang', m).value;
-      s.league = $('#s-league', m).value.trim();
+      s.league = $('#s-league-sel', m).value === '__other' ? $('#s-league', m).value.trim() : $('#s-league-sel', m).value;
       s.rewriteTrade = $('#s-rewrite', m).checked;
       SETTINGS_SECTIONS.forEach((sec) => sec.save(m, s));
       closeModal(); render(); persist(); toast(L('Einstellungen gespeichert', 'Settings saved'));
@@ -979,6 +1044,17 @@ function openSettings() {
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     } else if (a.dataset.action === 'import') $('#s-file', m).click();
   });
+  // Liga: Auswahl aus poe.ninja, „Andere …“ = freies Feld
+  const lsel = $('#s-league-sel', m), lin = $('#s-league', m);
+  const otherShown = () => { lin.hidden = lsel.value !== '__other'; if (!lin.hidden) lin.focus(); };
+  lsel.addEventListener('change', otherShown);
+  fetch('/api/market/leagues?all=1').then((r) => r.ok ? r.json() : null).then((j) => {
+    if (!j || !lsel.isConnected) return;
+    const keep = lsel.value === '__other' ? '__other' : null;
+    lsel.innerHTML = leagueOptions(s.league, j);
+    if (keep) lsel.value = keep;
+    otherShown();
+  }).catch(() => {});
   $('#s-file', m).addEventListener('change', async (ev) => {
     const file = ev.target.files[0];
     if (!file) return;
@@ -992,7 +1068,25 @@ function openSettings() {
 }
 
 /* ================================================================ Aktionen */
-function openUrl(url) { window.open(effectiveUrl(url), '_blank', 'noopener'); }
+function openUrl(url) { openExternal(effectiveUrl(url)); }
+
+/** Externe Links im Standardbrowser des PCs öffnen (das App-Fenster ist Edge im App-Modus); sonst wie gewohnt */
+async function openExternal(url) {
+  try {
+    const r = await fetch('/api/open', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+    if (r.ok) return;
+  } catch { /* Server nicht erreichbar */ }
+  window.open(url, '_blank', 'noopener');
+}
+// alle http(s)-Links in der App (Notizen, Guides, Build-Links …) – auch mit mittlerer Maustaste
+for (const type of ['click', 'auxclick']) {
+  document.addEventListener(type, (ev) => {
+    const a = ev.target.closest?.('a[href]');
+    if (!a || (type === 'auxclick' && ev.button !== 1) || !/^https?:\/\//i.test(a.getAttribute('href') || '')) return;
+    ev.preventDefault();
+    openExternal(effectiveUrl(a.href));
+  });
+}
 
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); toast(L('Link kopiert', 'Link copied')); }
@@ -1017,8 +1111,15 @@ const ACTIONS = {
   open: (a) => openUrl(a.dataset.url),
   copy: (a) => copy(effectiveUrl(a.dataset.url)),
   pin: (a) => { const e = entryById(a.dataset.id); e.pinned = !e.pinned; render(); persist(); },
-  tag: (a) => { query = ''; $('#search').value = ''; if (view.type === 'home' || view.type === 'todos') view = { type: 'all' }; tagFilter = a.dataset.tag; render(); },
-  'clear-tag': () => { tagFilter = null; render(); },
+  tag: (a) => {
+    const t = a.dataset.tag;
+    if (!['all', 'pinned', 'cat'].includes(view.type)) { query = ''; $('#search').value = ''; setView({ type: 'all' }); }
+    tagFilter = tagFilter.includes(t) ? tagFilter.filter((x) => x !== t) : [...tagFilter, t];
+    render();
+  },
+  'clear-tag': () => { tagFilter = []; render(); },
+  'tags-more': () => { tagsOpen = !tagsOpen; render(); },
+  'goto-cat': (a) => gotoCategory(a.dataset.id),
   sort: (a) => { D.settings.sort = a.dataset.sort; render(); persist(); },
   'cat-view': (a) => { catById(view.id).view = a.dataset.v; render(); persist(); },
   'new-cat': () => openCategory(),

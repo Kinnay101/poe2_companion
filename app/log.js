@@ -248,7 +248,10 @@ SETTINGS_SECTIONS.push({
     const auto = LOG.status?.autodetected ? LOG.status.path : '';
     return `<label class="field"><span>${L('Client.txt von PoE2', 'PoE2 Client.txt')} <small>(${L('nur für dieses Gerät', 'this device only')}${host ? `: ${esc(host)}` : ''})</small></span>
       <input id="s-logpath" value="${esc(s.logPaths?.[host] || '')}" placeholder="${esc(auto || L('Leer lassen = automatisch suchen', 'Leave empty = search automatically'))}" spellcheck="false">
-      <small>${L('Steht im Spielordner unter <code>logs\\Client.txt</code>. Leer lassen, wenn sie automatisch gefunden wird.', 'Found in the game folder under <code>logs\\Client.txt</code>. Leave empty if it is found automatically.')}</small></label>`;
+      <small>${auto ? L(`Automatisch gefunden: <code>${esc(auto)}</code>`, `Found automatically: <code>${esc(auto)}</code>`)
+        : LOG.status?.found ? L('Eingetragener Pfad wird benutzt.', 'Using the path entered above.')
+        : L('Nicht gefunden. Gesucht wird beim Start und danach alle 30 Sekunden in allen Steam-Bibliotheken und üblichen Ordnern (Program Files, Games, Grinding Gear Games auf C:–H:). Sonst den Pfad zu <code>logs\\Client.txt</code> im Spielordner eintragen.',
+          'Not found. The app searches at startup and then every 30 seconds in all Steam libraries and common folders (Program Files, Games, Grinding Gear Games on C:–H:). Otherwise enter the path to <code>logs\\Client.txt</code> in the game folder.')}</small></label>`;
   },
   save: (m, s) => {
     const host = LOG.status?.host;

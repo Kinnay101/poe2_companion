@@ -25,9 +25,11 @@ The app opens in its own window (Edge or Chrome app mode). The language can be c
 
 ## Updates
 
-The app checks GitHub for a new version every few hours. If there is one, the overview shows an
-**Update** card – one click installs it and restarts the app. You can also check manually under
-**Settings → Updates**. Updates only replace the program files; your data stays untouched.
+The app checks GitHub for a new version once an hour. If there is one, a small window appears when
+you open the app: **Update now** installs it and restarts the app, **✕** keeps the current version.
+Later you can still update with the small download button next to the app name, or under
+**Settings → Updates** (also "Check now"). Updates only replace the program files; your data stays
+untouched. All changes are listed on the **Patch notes** page.
 
 ## Your data
 

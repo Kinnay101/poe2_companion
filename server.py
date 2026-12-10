@@ -196,6 +196,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, UPDATER.status(force=arg("refresh") == "1"))
         if path.path == "/api/market/leagues":
             try:
+                if arg("all") == "1":   # Einstellungen: Liga-Auswahl (ohne Preis-Kategorien)
+                    return self._json(200, {"leagues": market.leagues(), "old": market.leagues(old=True)})
                 return self._json(200, {"leagues": market.leagues(), "types": market.types()})
             except Exception as e:
                 return self._json(502, {"error": f"poe.ninja nicht erreichbar: {e}"})
@@ -314,6 +316,15 @@ class Handler(SimpleHTTPRequestHandler):
         _last_request = time.time()
         if not self._host_ok():
             return self._json(403, {"error": "forbidden"})
+        if self.path == "/api/open":
+            # Link im Standardbrowser des PCs öffnen (das App-Fenster ist Edge im App-Modus).
+            # PUT + JSON → fremde Webseiten können das nicht auslösen (CORS-Preflight, kein Allow-Header).
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                url = json.loads(self.rfile.read(min(length, 8192)).decode("utf-8"))["url"]
+                return self._json(200, {"ok": open_external(url)})
+            except (ValueError, KeyError, TypeError, OSError) as e:
+                return self._json(400, {"error": str(e)})
         if self.path.startswith("/api/builds/file?"):
             # Build-Datei in den BuildPlanner-Ordner des Spiels schreiben (PUT → Browser schickt das nie von fremden Seiten)
             name = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("name", [""])[0]
@@ -341,6 +352,19 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(200, {"version": write_data(data)})
             except OSError as e:
                 return self._json(500, {"error": f"Speichern fehlgeschlagen: {e}"})
+
+
+def open_external(url: str) -> bool:
+    """Nur http(s)-Adressen, ohne Steuerzeichen – im Standardbrowser öffnen."""
+    if not isinstance(url, str) or len(url) > 4000 or any(ord(c) < 32 for c in url):
+        raise ValueError("Ungültige Adresse")
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("Nur http- und https-Links")
+    if hasattr(os, "startfile"):
+        os.startfile(url)   # Windows: Standardbrowser (z. B. Chrome)
+        return True
+    return webbrowser.open(url)
 
 
 def server_running() -> bool:
@@ -374,9 +398,17 @@ def restart_later():
         args = [a for a in sys.argv[1:] if a != "--restart"]
         if "--no-window" not in args:
             args.append("--restart")  # kein zweites Fenster, aber Leerlauf-Ende wie gewohnt
-        subprocess.Popen([sys.executable, str(ROOT / "server.py"), *args], cwd=str(ROOT))
+        # Eigener Prozess ohne geerbte Konsole: sonst stirbt der neue Server beim ersten print(),
+        # sobald die Ausgabe des alten geschlossen ist. Ausgaben/Fehler landen in cache/server.log.
+        log_file = ROOT / "cache" / "server.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        with open(log_file, "a", encoding="utf-8") as log:
+            subprocess.Popen([sys.executable, str(ROOT / "server.py"), *args], cwd=str(ROOT), creationflags=flags,
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
         os._exit(0)
-    threading.Thread(target=go, daemon=True).start()
+    # Kein Daemon-Thread: shutdown() beendet die Hauptschleife, Python muss trotzdem auf den Neustart warten
+    threading.Thread(target=go, daemon=False).start()
 
 
 def bind_server():

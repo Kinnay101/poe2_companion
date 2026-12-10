@@ -6,7 +6,7 @@ ICONS.shield = '<path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/>';
 ICONS.heart = '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>';
 
 let ITEMDB = null;   // { bases, uniques, gems, game }
-const BUILDS = { tab: 'overview', set: 1, slot: null, filter: '', cls: '', art: {} };
+const BUILDS = { tab: 'overview', set: 1, slot: null, filter: '', cls: '', art: {}, pick: null, embed: null };   // embed: eingebetteter Baum 'tree:<id>' / 'atlas:<id>'
 
 async function loadItems() {
   if (ITEMDB) return ITEMDB;
@@ -168,8 +168,9 @@ function buildList() {
 }
 
 /* ------------------------------------------------------------ Detail */
-function buildDetail(p) {
-  const tabs = [['overview', L('Übersicht', 'Overview')], ['gear', L('Ausrüstung', 'Equipment')], ['gems', `Gems${p.skills?.length ? ` (${p.skills.length})` : ''}`], ['tree', 'Skill Tree']];
+function buildTop(p) {
+  const tabs = [['overview', L('Übersicht', 'Overview')], ['gear', L('Ausrüstung', 'Equipment')], ['gems', `Gems${p.skills?.length ? ` (${p.skills.length})` : ''}`],
+    ['tree', L('Passivbaum', 'Passive tree')], ['atlas', L('Atlas-Baum', 'Atlas tree')]];
   const pts = TREE.nodes ? points(p) : null;
   return `<div class="bp-head">
       <button class="icon-btn" data-action="nav" data-type="builds" title="${L('Zurück', 'Back')}">${icon('left')}</button>
@@ -183,9 +184,9 @@ function buildDetail(p) {
       <button class="icon-btn" data-action="tree-export" title="${L('Exportieren', 'Export')}">${icon('share')}</button>
       <button class="icon-btn" data-action="build-delete" title="${L('Löschen', 'Delete')}">${icon('trash')}</button>
     </div>
-    <div class="seg bp-tabs">${tabs.map(([k, l]) => `<button class="${BUILDS.tab === k ? 'on' : ''}" data-action="build-tab" data-tab="${k}">${l}</button>`).join('')}</div>
-    <div class="bp-body">${BUILDS.tab === 'gear' ? gearTab(p) : BUILDS.tab === 'gems' ? gemsTab(p) : BUILDS.tab === 'tree' ? treeTab(p) : overviewTab(p)}</div>`;
+    <div class="seg bp-tabs">${tabs.map(([k, l]) => `<button class="${BUILDS.tab === k ? 'on' : ''}" data-action="build-tab" data-tab="${k}">${l}</button>`).join('')}</div>`;
 }
+const buildBody = (p) => BUILDS.tab === 'gear' ? gearTab(p) : BUILDS.tab === 'gems' ? gemsTab(p) : overviewTab(p);
 
 function overviewTab(p) {
   const m = p.meta || {};
@@ -197,7 +198,8 @@ function overviewTab(p) {
     </div>
     <div class="bp-facts">
       ${m.link ? `<a class="btn" href="${esc(m.link)}" target="_blank" rel="noopener">${icon('external')}${L('Guide öffnen', 'Open guide')}</a>` : ''}
-      <button class="btn" data-action="build-totree">${icon('tree')}${L('Im Skill Tree öffnen', 'Open in skill tree')}</button>
+      <button class="btn" data-action="build-tab" data-tab="tree">${icon('tree')}${L('Passivbaum ansehen', 'View passive tree')}</button>
+      ${treeSummary(p)}
       ${m.file ? `<p class="muted small">${L('Importiert aus', 'Imported from')} ${esc(m.file)}</p>` : ''}
       <p class="muted small">${L('Angelegt', 'Created')}: ${fmtDate(p.created || p.updated)} · ${L('Geändert', 'Updated')}: ${fmtDate(p.updated)}</p>
     </div></div>`;
@@ -315,24 +317,232 @@ function openItemEditor(p, key) {
   (old.text || !old.name ? text : search).focus();
 }
 
-/* ------------------------------------------------------------ Gems / Skill Tree */
-function gemsTab(p) {
-  if (!p.skills?.length) return `<div class="empty"><strong>${L('Keine Gems', 'No gems')}</strong>${L('Gems kommen aus importierten Build-Dateien.', 'Gems come from imported build files.')}</div>`;
-  const gem = (g, sup) => { const [n, art, kind] = gemInfo(g.id); return `<div class="bp-gem ${sup ? 'sup' : ''} k-${kind}">${art ? `<img src="${artUrl(art)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
-      <div><b>${esc(n)}</b>${g.lv?.length ? ` <span class="ts-lv">${esc(lvShort(g.lv))}</span>` : ''}${g.text ? `<div class="muted small">${esc(g.text)}</div>` : ''}</div></div>`; };
-  return `<div class="bp-gemlist">${p.skills.map((sk) => `<div class="bp-gemgroup">${gem(sk)}${(sk.supports || []).map((s) => gem(s, true)).join('')}</div>`).join('')}</div>`;
+/* ------------------------------------------------------------ Gems (Karten wie bei Mobalytics, Suche über alle Gems) */
+/** Gem-Daten aus der Item-Liste: [Name, Item-Bild, Art a/s/m, Farbe, Tags, Text, Symbol, sichtbar 0/1/2, Werte, empfohlene Supports, Typen, Infos {p: [[Schlüssel, Wert]], q: [Qualität]}] */
+function gemData(id) {
+  const g = ITEMDB?.gems?.[id];
+  return g ? { n: g[0], art: g[1], kind: g[2], color: g[3] || 'w', tags: g[4] || [], text: g[5] || '', icon: g[6] || '', shown: g[7] ?? 1, stats: g[8] || [], rec: g[9] || [], types: g[10] || null, info: g[11] || null }
+    : { n: gemName(id), art: null, kind: 'a', color: 'w', tags: [], text: '', icon: '', shown: 0, stats: [], rec: [], types: null, info: null };
 }
 
-function treeTab(p) {
-  if (!TREE.nodes) return `<p class="muted">${L('Lade Skill Tree …', 'Loading skill tree …')}</p>`;
-  const { keystones, notables } = statSummary(p.nodes);
-  return `<div class="bp-treeinfo">
-    <button class="btn btn-primary" data-action="build-totree">${icon('tree')}${L('Im Skill Tree öffnen', 'Open in skill tree')}</button>
-    ${p.lv ? `<p class="muted small">${L('Dieser Build hat Level-Angaben: im Skill Tree in der Seitenleiste den Level-Regler einschalten – dann siehst du „Als Nächstes“.', 'This build has level ranges: turn on the level slider in the skill tree sidebar to see “Next up”.')}</p>` : ''}
-    ${keystones.length ? `<h3>Keystones</h3><div>${keystones.map((n) => `<div class="ts-key">${esc(n.n)}</div>`).join('')}</div>` : ''}
-    ${notables.length ? `<h3>Notables (${notables.length})</h3><div class="ts-notables">${notables.map((n) => `<span>${esc(n.n)}</span>`).join('')}</div>` : ''}
-    ${!p.nodes.length ? `<p class="muted">${L('Noch keine Knoten geskillt.', 'No nodes allocated yet.')}</p>` : ''}
+/** Skill-Typ-Ausdruck aus den Spieldaten auswerten (Postfix: „Persistent Buff AND“); was übrig bleibt, ist mit ODER verknüpft */
+function typeExpr(tokens, has) {
+  const st = [];
+  for (const t of tokens) {
+    if (t === 'AND') { const b = st.pop(), a = st.pop(); st.push(!!a && !!b); }
+    else if (t === 'OR') { const b = st.pop(), a = st.pop(); st.push(!!a || !!b); }
+    else if (t === 'NOT') st.push(!st.pop());
+    else st.push(has.has(t));
+  }
+  return st.some(Boolean);
+}
+/** Passt der Support zum Skill? true / false / null (keine Daten). Nach den Skill-Typen aus den Spieldaten (RePoE). */
+function supportFits(skillId, supId) {
+  const sk = gemData(skillId).types, su = gemData(supId).types;
+  if (!Array.isArray(sk) || !su || Array.isArray(su)) return null;
+  const has = new Set(sk);
+  if (su.a?.length && !typeExpr(su.a, has)) return false;
+  if (su.x?.length && typeExpr(su.x, has)) return false;
+  return true;
+}
+const gemImg = (d) => (d.icon || d.art) ? `<img src="${artUrl(d.icon || d.art)}" alt="" loading="lazy" onerror="this.remove()">` : '';
+
+function gemsTab(p) {
+  const skills = p.skills || [];
+  return `${skills.length ? `<p class="muted small gm-hint">${L('Fahre über ein Gem für Details, klicke zum Bearbeiten (Level, Notiz, Reihenfolge).', 'Hover a gem for details, click to edit (level, note, order).')}</p>` : ''}
+    <div class="gm-grid">${skills.map(skillCard).join('')}
+      <div class="gm-card gm-add"><div class="gm-add-title">${icon('plus')}${L('Skill hinzufügen', 'Add skill')}</div>${gemPicker('new', L('Skill-Gem suchen (Name oder Tag, z. B. „Fire“) …', 'Search skill gem (name or tag, e.g. “Fire”) …'))}</div>
+    </div>`;
+}
+
+function skillCard(sk, i) {
+  const d = gemData(sk.id);
+  return `<div class="gm-card">
+    <button class="gm-skill c-${d.color}" data-action="gem-edit" data-i="${i}" data-gem="${esc(sk.id)}">
+      <span class="gm-icon">${gemImg(d)}<b class="gm-num">${i + 1}</b></span>
+      <span class="gm-name">${esc(d.n)}${sk.lv?.length ? `<small class="gm-lv">${esc(lvShort(sk.lv))}</small>` : ''}</span>
+    </button>
+    ${sk.text ? `<div class="gm-note">${esc(sk.text)}</div>` : ''}
+    <div class="gm-sups">${(sk.supports || []).map((su, j) => {
+      const s = gemData(su.id), fit = supportFits(sk.id, su.id);
+      return `<button class="gm-sup c-${s.color} ${s.shown === 2 ? 'lin' : ''} ${fit === false ? 'bad' : ''}" data-action="gem-edit" data-i="${i}" data-j="${j}" data-gem="${esc(su.id)}">
+        <span class="gm-ring">${gemImg(s)}</span><span class="gm-name">${esc(s.n)}${su.lv?.length ? `<small class="gm-lv">${esc(lvShort(su.lv))}</small>` : ''}</span>${su.text ? `<span class="gm-dot" title="${esc(su.text)}"></span>` : ''}</button>`;
+    }).join('')}
+      ${gemPicker(String(i), L('Support suchen …', 'Search support …'))}</div>
   </div>`;
+}
+
+const gemPicker = (key, ph) => `<div class="gm-pick"><label class="gm-pick-in">${icon('search')}<input data-pick="${key}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false"></label><div class="gm-drop" hidden></div></div>`;
+
+/** Suche: Skill-Gems (inkl. Spirit/Meta) oder Supports; leere Suche beim Support = empfohlene Supports des Skills */
+function gemSearch(q, sk) {
+  const gems = ITEMDB?.gems || {};
+  const wantSup = !!sk;
+  const have = new Set(sk ? [sk.id, ...(sk.supports || []).map((x) => x.id)].map((id) => gemData(id).n) : []);
+  const seen = new Set(), out = [];
+  const add = (id) => {
+    const g = gems[id];
+    if (!g || !g[7] || (g[2] === 's') !== wantSup || have.has(g[0]) || seen.has(g[0])) return;
+    seen.add(g[0]); out.push(id);
+  };
+  q = q.trim().toLowerCase();
+  if (!q) { if (sk) gemData(sk.id).rec.forEach(add); return { list: out.slice(0, 16), rec: true }; }
+  const hits = Object.keys(gems).filter((id) => { const g = gems[id]; return g[0].toLowerCase().includes(q) || (g[4] || []).some((t) => t.toLowerCase() === q); });
+  const rank = (id) => { const n = gems[id][0].toLowerCase(); return n.startsWith(q) ? 0 : n.includes(q) ? 1 : 2; };
+  const unfit = (id) => (sk && supportFits(sk.id, id) === false ? 1 : 0);   // passende Supports zuerst
+  hits.sort((a, b) => unfit(a) - unfit(b) || rank(a) - rank(b) || gems[a][0].localeCompare(gems[b][0])).forEach(add);
+  // Support-Suche findet nichts, aber ein Skill-Gem heißt so (z. B. „Despair“) → Hinweis
+  const other = !out.length && sk ? Object.keys(gems).find((id) => gems[id][7] && gems[id][2] !== 's' && gems[id][0].toLowerCase().includes(q)) : null;
+  return { list: out.slice(0, 40), rec: false, other };
+}
+
+function bindGemPickers(p) {
+  for (const input of buildsEl.querySelectorAll('[data-pick]')) {
+    const key = input.dataset.pick, drop = input.closest('.gm-pick').querySelector('.gm-drop');
+    let res = [], act = 0;
+    const sk = () => (key === 'new' ? null : p.skills[+key]);
+    const show = () => {
+      const r = gemSearch(input.value, sk());
+      res = r.list; act = 0;
+      if (!res.length) {
+        drop.hidden = !input.value.trim();
+        drop.innerHTML = r.other
+          ? `<p class="muted small gm-none">${L(`„${esc(gemData(r.other).n)}“ ist ein Skill-Gem, kein Support.`, `“${esc(gemData(r.other).n)}” is a skill gem, not a support.`)}</p>`
+          : `<p class="muted small gm-none">${L('Nichts gefunden.', 'Nothing found.')}</p>`;
+        return;
+      }
+      drop.innerHTML = (r.rec ? `<div class="gm-drop-h">${L('Empfohlen für diesen Skill', 'Recommended for this skill')}</div>` : '')
+        + res.map((id, k) => {
+          const d = gemData(id), bad = sk() && supportFits(sk().id, id) === false;
+          return `<button type="button" class="gm-opt c-${d.color} ${d.shown === 2 ? 'lin' : ''} ${bad ? 'bad' : ''} ${k === act ? 'act' : ''}" data-k="${k}" data-gem="${esc(id)}" ${bad ? 'aria-disabled="true"' : ''}>
+          <span class="gm-ring">${gemImg(d)}</span><span class="gm-name">${esc(d.n)}<small>${bad ? L('passt nicht zu diesem Skill', 'can’t support this skill') : esc(d.tags.filter((t) => t !== 'Support').join(' · '))}</small></span></button>`;
+        }).join('');
+      drop.hidden = false;
+    };
+    const mark = () => drop.querySelectorAll('.gm-opt').forEach((b, k) => { b.classList.toggle('act', k === act); if (k === act) b.scrollIntoView({ block: 'nearest' }); });
+    const pick = (id) => {
+      if (!id) return;
+      if (key !== 'new' && supportFits(sk().id, id) === false) {   // passt laut Spieldaten nicht → nicht wählbar
+        toast(L(`${gemData(id).n} kann ${gemData(sk().id).n} nicht unterstützen.`, `${gemData(id).n} can’t support ${gemData(sk().id).n}.`));
+        return;
+      }
+      if (key === 'new') { p.skills = [...(p.skills || []), { id, supports: [] }]; BUILDS.pick = String(p.skills.length - 1); }
+      else { const s = sk(); s.supports = [...(s.supports || []), { id }]; BUILDS.pick = key; }
+      p.updated = now(); persist(); renderBuilds();
+    };
+    input.addEventListener('focus', show);
+    input.addEventListener('input', show);
+    input.addEventListener('blur', () => setTimeout(() => { drop.hidden = true; }, 120));
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); if (res.length) { act = (act + (ev.key === 'ArrowDown' ? 1 : -1) + res.length) % res.length; mark(); } }
+      else if (ev.key === 'Enter') { ev.preventDefault(); pick(res[act]); }
+      else if (ev.key === 'Escape') { input.value = ''; input.blur(); }
+    });
+    drop.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      const b = ev.target.closest('.gm-opt'); if (!b) return;
+      pick(res[+b.dataset.k]);
+    });
+  }
+  if (BUILDS.pick != null) { buildsEl.querySelector(`[data-pick="${BUILDS.pick}"]`)?.focus(); BUILDS.pick = null; }
+}
+
+/** Eigenschaften im Gem-Tooltip (Schlüssel aus itemdb.py) */
+const GEM_PROPS = {
+  level: () => L('Gem-Level', 'Level'), cast: () => L('Zauberzeit', 'Cast Time'), aspd: () => L('Angriffstempo', 'Attack Speed'),
+  dmg: () => L('Angriffsschaden', 'Attack Damage'), crit: () => L('Krit-Chance', 'Critical Hit Chance'), cost: () => L('Kosten', 'Cost'),
+  reserve: () => L('Reserviert', 'Reservation'), cooldown: () => L('Abklingzeit', 'Cooldown'), uses: () => L('Ladungen', 'Uses'),
+  costmul: () => L('Kosten-Multiplikator', 'Cost Multiplier'),
+};
+
+/** Tooltip wie im Spiel: Name, Tags, Eigenschaften, Beschreibung, Werte, Qualität */
+function gemTip(el) {
+  let tip = $('#gm-tip');
+  if (!el) { if (tip) tip.hidden = true; return; }
+  if (!tip) { tip = document.createElement('div'); tip.id = 'gm-tip'; tip.className = 'gm-tip'; document.body.appendChild(tip); }
+  const id = el.dataset.gem, d = gemData(id);
+  const p = curBuild(), i = el.dataset.i, j = el.dataset.j;
+  const g = p && i != null ? (j != null ? p.skills?.[+i]?.supports?.[+j] : p.skills?.[+i]) : null;
+  tip.innerHTML = `<div class="gt-head c-${d.color} ${d.shown === 2 ? 'lin' : ''}">${gemImg(d)}<div><div class="gt-name">${esc(d.n)}</div><div class="gt-tags">${esc(d.tags.join(' · ') || (d.kind === 's' ? 'Support' : 'Skill'))}</div></div></div>
+    ${d.info?.p?.length || g?.lv?.length ? `<div class="gt-props">${(d.info?.p || []).map(([k, v]) => `<div>${esc(GEM_PROPS[k]?.() || k)}: <b>${esc(v)}</b></div>`).join('')}
+      ${g?.lv?.length ? `<div>${L('Im Build ab Charakter-Level', 'In build at character level')}: <b>${esc(lvShort(g.lv))}</b></div>` : ''}</div>` : ''}
+    ${d.text ? `<div class="gt-text">${esc(d.text)}</div>` : ''}
+    ${d.stats.length ? `<div class="gt-stats">${d.stats.map((x) => `<div>${esc(x).replace(/\n/g, '<br>')}</div>`).join('')}</div>` : ''}
+    ${d.info?.q?.length ? `<div class="gt-qual"><div class="gt-qh">${L('Zusätzliche Effekte durch Qualität:', 'Additional Effects From Quality:')}</div>${d.info.q.map((x) => `<div>${esc(x)}</div>`).join('')}</div>` : ''}
+    ${g?.text ? `<div class="gt-note">${esc(g.text)}</div>` : ''}
+    ${(() => { const sid = j != null ? p?.skills?.[+i]?.id : el.closest('.gm-card')?.querySelector('.gm-skill')?.dataset.gem; return sid && d.kind === 's' && supportFits(sid, id) === false ? `<div class="gt-bad">${L(`Kann ${esc(gemData(sid).n)} laut Spieldaten nicht unterstützen.`, `Can’t support ${esc(gemData(sid).n)} according to the game data.`)}</div>` : ''; })()}`;
+  tip.hidden = false;
+  const r = el.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x = r.right + 10, y = r.top;
+  if (x + tw > innerWidth - 8) x = Math.max(8, r.left - tw - 10);
+  if (y + th > innerHeight - 8) y = Math.max(8, innerHeight - th - 8);
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+}
+
+function openGemEditor(p, i, j) {
+  const sk = p.skills[i], g = j != null ? sk.supports[j] : sk, d = gemData(g.id);
+  const iv = g.lv?.[0] || [];
+  const m = openModal(`${modalHead(esc(d.n))}
+    <div class="modal-body">
+      <div class="ie-row"><label class="field"><span>${L('Ab Charakter-Level', 'From character level')}</span><input id="ge-from" type="number" min="1" max="100" value="${iv[0] || ''}"></label>
+        <label class="field"><span>${L('Bis Level (leer = bis zum Ende)', 'To level (empty = until the end)')}</span><input id="ge-to" type="number" min="1" max="100" value="${iv[1] && iv[1] < 100 ? iv[1] : ''}"></label></div>
+      ${(g.lv?.length || 0) > 1 ? `<p class="muted small">${L('Dieses Gem hat mehrere Level-Bereiche aus der Build-Datei; Ändern ersetzt sie durch einen.', 'This gem has several level ranges from the build file; changing replaces them with one.')}</p>` : ''}
+      <label class="field"><span>${L('Notiz', 'Note')}</span><textarea id="ge-text" rows="3">${esc(g.text || '')}</textarea></label>
+      ${j == null && p.skills.length > 1 ? `<label class="field"><span>${L('Position', 'Position')}</span><select class="select" id="ge-pos">${p.skills.map((_, k) => `<option value="${k}" ${k === i ? 'selected' : ''}>${k + 1}</option>`).join('')}</select></label>` : ''}
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost" id="ge-del">${icon('trash')}${j == null ? L('Skill entfernen', 'Remove skill') : L('Support entfernen', 'Remove support')}</button><span class="spacer"></span>
+      <button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button><button class="btn btn-primary" id="ge-save">${L('Speichern', 'Save')}</button></div>`, { small: true });
+  $('#ge-save', m).onclick = () => {
+    const from = +$('#ge-from', m).value, to = +$('#ge-to', m).value;
+    if (from !== (iv[0] || 0) || to !== (iv[1] && iv[1] < 100 ? iv[1] : 0)) {
+      if (from > 0) g.lv = [[from, to >= from ? to : 100]]; else delete g.lv;
+    }
+    const text = $('#ge-text', m).value.trim();
+    if (text) g.text = text; else delete g.text;
+    const pos = $('#ge-pos', m);
+    if (pos && +pos.value !== i) { p.skills.splice(i, 1); p.skills.splice(+pos.value, 0, sk); }
+    p.updated = now(); persist(); closeModal(); renderBuilds();
+  };
+  $('#ge-del', m).onclick = () => {
+    closeModal();
+    undoable(L(`${d.n} entfernt`, `${d.n} removed`), () => { const b = curBuild(); if (j == null) b.skills.splice(i, 1); else b.skills[i].supports.splice(j, 1); b.updated = now(); });
+  };
+}
+
+/** Keystones/Notables kurz für die Übersicht */
+function treeSummary(p) {
+  if (!TREE.nodes || !p.nodes.length) return '';
+  const { keystones, notables } = statSummary(p.nodes);
+  return `${keystones.length ? `<h3>Keystones</h3><div>${keystones.map((n) => `<div class="ts-key">${esc(n.n)}</div>`).join('')}</div>` : ''}
+    ${notables.length ? `<h3>Notables (${notables.length})</h3><div class="ts-notables">${notables.map((n) => `<span>${esc(n.n)}</span>`).join('')}</div>` : ''}`;
+}
+
+/* ------------------------------------------------------------ Passiv- und Atlas-Baum direkt im Build */
+function atlasChoice(p) {
+  const plans = D.atlas || [];
+  return `<div class="empty bp-atlas-choice"><strong>${L('Noch kein Atlas-Baum für diesen Build', 'No atlas tree for this build yet')}</strong>
+    ${L('Lege einen eigenen Atlas-Plan für diesen Build an oder nimm einen vorhandenen. Der Plan erscheint auch auf der Seite „Atlas-Baum“.', 'Create an atlas plan for this build or use an existing one. The plan also shows up on the “Atlas tree” page.')}
+    <div class="bp-atlas-row"><button class="btn btn-primary" data-action="build-atlas-new">${icon('plus')}${L('Neuer Atlas-Plan', 'New atlas plan')}</button>
+      ${plans.length ? `<span class="muted">${L('oder', 'or')}</span><select class="select" id="bp-atlas-pick">${plans.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>
+        <button class="btn" data-action="build-atlas-link">${L('Verknüpfen', 'Link')}</button>` : ''}</div></div>`;
+}
+
+function embedUnmount() {
+  if (!BUILDS.embed) return;
+  if (BUILDS.embed.startsWith('tree:')) unmountTree(); else window.ATLAS?.unmount();
+  BUILDS.embed = null;
+}
+
+function embedMount(p, el) {
+  if (BUILDS.tab === 'tree') {
+    if (TREE.planId !== p.id) { TREE.view = null; TREE.level = p.lv ? TREE.level : null; TREE.follow = false; }
+    TREE.planId = p.id;
+    BUILDS.embed = `tree:${p.id}`;
+    mountTree(el, { embed: true });
+  } else {
+    BUILDS.embed = `atlas:${p.id}:${p.atlas}`;
+    window.ATLAS.mount(el, p.atlas);
+  }
 }
 
 /* ------------------------------------------------------------ Seite */
@@ -341,31 +551,57 @@ function renderBuilds() {
   if (!buildsEl || view.type !== 'builds') return;
   const p = view.id && D.trees.find((t) => t.id === view.id);
   if (view.id && !p) { view = { type: 'builds' }; }
+  gemTip(null);
+  if (p && BUILDS.tab === 'atlas' && p.atlas && !D.atlas.some((a) => a.id === p.atlas)) delete p.atlas;   // Plan inzwischen gelöscht
+  const want = !p ? null : BUILDS.tab === 'tree' ? `tree:${p.id}` : BUILDS.tab === 'atlas' && p.atlas ? `atlas:${p.id}:${p.atlas}` : null;
+  // Eingebetteter Baum ist schon da → nur Kopf neu, Baum selbst aktualisiert sich
+  if (want && want === BUILDS.embed && $('#bp-top', buildsEl)) {
+    $('#bp-top', buildsEl).innerHTML = buildTop(p);
+    if (want.startsWith('tree:')) refreshTreeUI(); else window.ATLAS.update();
+    return;
+  }
+  embedUnmount();
   const scroll = $('#content').scrollTop;
-  buildsEl.innerHTML = p ? buildDetail(p) : buildList();
-  $('#content').scrollTop = scroll;
+  buildsEl.innerHTML = p ? `<div id="bp-top">${buildTop(p)}</div>
+    <div class="bp-body ${want ? 'bp-embed' : ''}" id="bp-body">${want ? '' : BUILDS.tab === 'atlas' ? atlasChoice(p) : buildBody(p)}</div>` : buildList();
+  $('#content').scrollTop = want ? 0 : scroll;
+  if (want) { embedMount(p, $('#bp-body', buildsEl)); return; }
   const q = $('#bp-q', buildsEl);
   q?.addEventListener('input', () => { BUILDS.filter = q.value; const pos = q.selectionStart; renderBuilds(); const n = $('#bp-q', buildsEl); n.focus(); n.setSelectionRange(pos, pos); });
   $('#bp-cls', buildsEl)?.addEventListener('change', (ev) => { BUILDS.cls = ev.target.value; renderBuilds(); });
   const notes = $('#bp-notes', buildsEl);
   notes?.addEventListener('change', () => { p.notes = notes.value; p.updated = now(); persist(); });
+  if (p && BUILDS.tab === 'gems') bindGemPickers(p);
 }
 
 PAGES.builds = {
   async mount(el) {
     buildsEl = el;
+    BUILDS.embed = null;
+    if (!el.dataset.gemTips) {   // Gem-Tooltips über alle Gems (Karten und Suchergebnisse)
+      el.dataset.gemTips = '1';
+      el.addEventListener('mouseover', (ev) => { if (view.type !== 'builds') return; const g = ev.target.closest('[data-gem]'); gemTip(g && el.contains(g) ? g : null); });
+      el.addEventListener('mouseleave', () => gemTip(null));
+    }
     el.innerHTML = `<div class="empty"><span class="spinner"></span>${L('Lade …', 'Loading …')}</div>`;
     await Promise.all([TREE.data ? null : loadTree(), loadItems()]);
     if (view.type === 'builds') renderBuilds();
   },
   update: () => renderBuilds(),
-  unmount: () => { buildsEl = null; },
+  unmount: () => { embedUnmount(); gemTip(null); buildsEl = null; },
 };
 
 const curBuild = () => D.trees.find((t) => t.id === view.id);
 Object.assign(ACTIONS, {
-  'build-open': (a, ev) => { if (ev.target.closest('.bp-fav')) return; BUILDS.tab = 'overview'; BUILDS.slot = null; setView({ type: 'builds', id: a.dataset.id }); },
+  'build-open': (a, ev) => { if (ev.target.closest('.bp-fav')) return; BUILDS.tab = 'overview'; TREE.edit = false; BUILDS.slot = null; setView({ type: 'builds', id: a.dataset.id }); },
   'build-tab': (a) => { BUILDS.tab = a.dataset.tab; renderBuilds(); },
+  'gem-edit': (a) => openGemEditor(curBuild(), +a.dataset.i, a.dataset.j != null ? +a.dataset.j : null),
+  'build-atlas-new': () => {
+    const p = curBuild(), a = { id: uid(), name: p.name, nodes: [], updated: now() };
+    (D.atlas ||= []).push(a); p.atlas = a.id; p.updated = now(); persist(); renderBuilds(); window.ATLAS.setEdit(true); window.ATLAS.update();
+  },
+  'build-atlas-link': () => { const p = curBuild(); p.atlas = $('#bp-atlas-pick').value; p.updated = now(); persist(); renderBuilds(); },
+  'build-atlas-unlink': () => { const p = curBuild(); if (!p) return; delete p.atlas; p.updated = now(); persist(); renderBuilds(); toast(L('Verknüpfung gelöst – der Plan bleibt im Atlas-Baum.', 'Unlinked – the plan stays in the atlas tree.')); },
   'build-set': (a) => { BUILDS.set = +a.dataset.set; if (/^(Weapon|Offhand)/.test(BUILDS.slot || '')) BUILDS.slot = null; renderBuilds(); },
   'build-fav': (a) => { const p = D.trees.find((t) => t.id === a.dataset.id); p.fav = !p.fav; persist(); renderBuilds(); },
   'build-slot': (a) => {
@@ -386,7 +622,7 @@ Object.assign(ACTIONS, {
     const c = TREE.data.classes[0];
     const p = { id: uid(), name: L(`Build ${D.trees.length + 1}`, `Build ${D.trees.length + 1}`), cls: c.idx, asc: c.asc[0]?.id || null, nodes: [], created: now(), updated: now() };
     D.trees.push(p); persist();
-    BUILDS.tab = 'overview'; setView({ type: 'builds', id: p.id });
+    BUILDS.tab = 'overview'; TREE.edit = true; setView({ type: 'builds', id: p.id });   // neuer Build: Baum gleich bearbeitbar
     ACTIONS['build-edit']();
   },
   'build-edit': () => {

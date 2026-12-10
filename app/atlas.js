@@ -3,7 +3,8 @@
    Daten aus den Spieldateien (RePoE), Bilder von poe2db – beides über den eigenen Server zwischengespeichert. */
 (() => {
   const A = { data: null, error: null, nodes: null, adj: null, edges: null, trees: [], planId: null, view: null, hover: null,
-    search: '', results: [], resultIdx: -1, side: true, img: {}, masters: [], masterNames: [], masterTab: 0 };
+    search: '', results: [], resultIdx: -1, side: true, img: {}, masters: [], masterNames: [], masterTab: 0,
+    embed: false, edit: false };   // edit: nur im Bearbeiten-Modus lassen sich Knoten, Optionen und Meister ändern   // embed: in der Build-Seite (ohne Plan-Auswahl; Import ersetzt den verknüpften Plan)
   const MASTER_PICKS = 4;
   const SIZE = { normal: 54, notable: 80, keystone: 110, jewel: 64 };
   const FRAME = { normal: 1.55, notable: 1.6, keystone: 1.5, jewel: 1.55 };
@@ -119,6 +120,7 @@
         <div class="tree-tip" id="at-tip" hidden></div>
         <div class="tree-msg" id="at-msg"></div>
         <aside class="tree-side" id="at-side"></aside>
+        <div class="at-tools" id="at-tools" hidden></div>
         <div class="tree-zoom">
           <button class="icon-btn" data-action="atlas-zoom" data-z="1.4" title="${L('Hineinzoomen', 'Zoom in')}">${icon('plus')}</button>
           <button class="icon-btn" data-action="atlas-zoom" data-z="0.7" title="${L('Herauszoomen', 'Zoom out')}"><svg class="ic" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
@@ -131,7 +133,12 @@
     const el = $a('#at-bar');
     if (!el || !A.data) return;
     const p = plan(), pts = pointsByTree(p);
-    el.innerHTML = `
+    el.innerHTML = A.embed ? `
+      <div class="tb-group">
+        <button class="icon-btn" data-action="atlas-import" title="${L('Code einfügen', 'Paste code')}">${icon('download')}</button>
+        <button class="icon-btn" data-action="atlas-share" title="${L('Als Code teilen', 'Share as code')}">${icon('share')}</button>
+        <button class="icon-btn" data-action="build-atlas-unlink" title="${L('Verknüpfung mit diesem Build lösen (der Plan bleibt im Atlas-Baum)', 'Unlink from this build (the plan stays in the atlas tree)')}">${icon('x')}</button>
+      </div>` + barRest(p, pts) : `
       <div class="tb-group">
         <select class="select" data-change="atlas-plan">${D.atlas.map((t) => `<option value="${t.id}" ${t.id === p.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
         <button class="icon-btn" data-action="atlas-new" title="${L('Neuer Plan', 'New plan')}">${icon('plus')}</button>
@@ -139,17 +146,18 @@
         <button class="icon-btn" data-action="atlas-import" title="${L('Code einfügen', 'Paste code')}">${icon('download')}</button>
         <button class="icon-btn" data-action="atlas-share" title="${L('Als Code teilen', 'Share as code')}">${icon('share')}</button>
         <button class="icon-btn" data-action="atlas-delete" title="${L('Plan löschen', 'Delete plan')}">${icon('trash')}</button>
-      </div>
-      <div class="seg at-jump">${A.trees.map((t) => `<button data-action="atlas-jump" data-tree="${t.id}">${esc(treeLabel(t.id))}${pts[t.id] ? ` <b>${pts[t.id]}</b>` : ''}</button>`).join('')}</div>
-      <label class="search tree-search">${icon('search')}<input id="at-search" placeholder="${L('Knoten suchen …', 'Search nodes …')}" value="${esc(A.search)}" spellcheck="false">
-        <span class="muted small" id="at-count">${A.search.length > 1 ? A.results.length : ''}</span></label>
-      ${A.masters.length ? `<button class="btn btn-sm" data-action="atlas-masters">${icon('star')}${L('Atlas-Meister', 'Atlas masters')} <b class="at-mcount">${masterCount(p)}</b></button>` : ''}
-      <button class="btn btn-sm btn-ghost" data-action="atlas-reset">${L('Zurücksetzen', 'Reset')}</button>
-      <button class="btn btn-sm btn-ghost" data-action="atlas-side">${L('Werte', 'Stats')}</button>`;
+      </div>` + barRest(p, pts);
     const input = $a('#at-search');
     input.addEventListener('input', () => { A.search = input.value; runSearch(); });
     input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); nextResult(ev.shiftKey ? -1 : 1); } });
   }
+  const barRest = (p, pts) => `
+      <div class="seg at-jump">${A.trees.map((t) => `<button data-action="atlas-jump" data-tree="${t.id}">${esc(treeLabel(t.id))}${pts[t.id] ? ` <b>${pts[t.id]}</b>` : ''}</button>`).join('')}</div>
+      <label class="search tree-search">${icon('search')}<input id="at-search" placeholder="${L('Knoten suchen …', 'Search nodes …')}" value="${esc(A.search)}" spellcheck="false">
+        <span class="muted small" id="at-count">${A.search.length > 1 ? A.results.length : ''}</span></label>
+      ${A.masters.length ? masterButton(p) : ''}
+      <button class="btn btn-sm ${A.edit ? 'btn-primary' : ''}" data-action="atlas-edit">${A.edit ? `${icon('check')}${L('Fertig', 'Done')}` : `${icon('edit')}${L('Bearbeiten', 'Edit')}`}</button>
+      <button class="icon-btn ${A.side ? 'on' : ''}" data-action="atlas-side" title="${L('Zusammenfassung', 'Summary')}">${icon('sidebar')}</button>`;
 
   function runSearch() {
     const q = A.search.trim().toLowerCase();
@@ -186,7 +194,17 @@
       <p class="muted small ts-foot">${L('Daten', 'Data')}: RePoE ${esc(A.data.game || '')} (${L('aus den Spieldateien', 'from the game files')}), ${L('Bilder', 'images')}: poe2db · <a href="#" data-action="atlas-refresh">${L('Neu laden', 'Reload')}</a></p>`;
   }
 
-  const masterCount = (p) => Object.values(p.masters || {}).reduce((s, l) => s + l.length, 0);
+  /** Im Spiel ist immer nur ein Meister aktiv: p.master; Auswahl der anderen bleibt gespeichert, zählt aber nicht */
+  const activeMaster = (p) => (p.master && p.masters?.[p.master]?.length ? p.master : Object.keys(p.masters || {}).find((m) => p.masters[m].length) || null);
+  const masterCount = (p) => { const m = activeMaster(p); return m ? p.masters[m].length : 0; };
+  const masterPicks = (p, m) => (p.masters?.[m] || []).map((name) => A.masters.find((x) => x.master === m && x.name === name)).filter(Boolean);
+  /** Knopf oben: aktiver Meister mit den Symbolen seiner gewählten Knoten */
+  function masterButton(p) {
+    const m = activeMaster(p);
+    if (!m) return `<button class="btn btn-sm" data-action="atlas-masters">${icon('star')}${L('Atlas-Meister', 'Atlas masters')}</button>`;
+    return `<button class="btn btn-sm at-mbtn" data-action="atlas-masters" title="${esc(`${L('Aktiver Meister', 'Active master')}: ${m}\n${masterPicks(p, m).map((x) => x.name).join(', ')}`)}">${icon('star')}<b>${esc(m.split(/['’ ]/)[0])}</b>
+      ${masterPicks(p, m).map((x) => `<img src="/atlas-art/${esc(x.icon)}.webp" alt="">`).join('')}<span class="at-mcount">${masterCount(p)}/${MASTER_PICKS}</span></button>`;
+  }
   function optLine(p, n) {
     if (!n.o) return '';
     const i = p.opts?.[n.id];
@@ -194,24 +212,27 @@
       : `<div class="at-opt"><b>${i + 1}</b> ${esc(n.o[i] || '')}</div>`;
   }
   function masterSummary(p) {
-    const parts = A.masterNames.map((m) => {
+    const parts = A.masterNames.filter((m) => m === activeMaster(p)).map((m) => {
       const picks = (p.masters?.[m] || []).map((name) => A.masters.find((x) => x.master === m && x.name === name)).filter(Boolean);
       if (!picks.length) return '';
-      return `<h4>${esc(m)} · ${picks.length}/${MASTER_PICKS}</h4>${picks.map((x) => `<div class="at-not"><b>${esc(x.name)}</b> <span class="muted small">T${x.tier}</span><div class="ts-line">${x.s.map(esc).join('<br>')}</div></div>`).join('')}`;
+      return `<h4>${L('Aktiver Meister', 'Active master')}: ${esc(m)} · ${picks.length}/${MASTER_PICKS}</h4>${picks.map((x) => `<div class="at-mrow"><img src="/atlas-art/${esc(x.icon)}.webp" alt=""><div><b>${esc(x.name)}</b> <span class="muted small">T${x.tier}</span><div class="ts-line">${x.s.map(esc).join('<br>')}</div></div></div>`).join('')}`;
     }).join('');
     return parts;
   }
 
   /* ---------------------------------------------------------- Auswahl-Knoten und Meister */
-  function openChoice(n, fresh) {
-    const p = plan();
-    const m = openModal(`${modalHead(n.n)}
+  function openChoice(n, fresh, run = false) {
+    const p = plan(), left = run ? openOpts(p).length : 0;
+    const m = openModal(`${modalHead(esc(n.n) + (run ? ` <span class="muted small">· ${L(`noch ${left} offen`, `${left} left`)}</span>` : ''))}
       <div class="modal-body"><p class="muted">${n.s.map(esc).join('<br>')}</p>
         <p class="muted small">${L('Die gewählte Option kann im Spiel jederzeit gewechselt werden.', 'The selected option can be changed at any time in game.')}</p>
         <div class="at-choices">${n.o.map((t, i) => `<button class="at-choice ${p.opts[n.id] === i ? 'on' : ''}" data-i="${i}"><span>${i + 1}</span>${esc(t)}</button>`).join('')}</div></div>
       <div class="modal-foot"><button class="btn btn-ghost" id="at-unalloc">${L('Knoten entfernen', 'Remove node')}</button><span class="spacer"></span>
-        <button class="btn btn-ghost" data-action="close-modal">${fresh ? L('Später wählen', 'Choose later') : L('Schließen', 'Close')}</button></div>`, { small: true });
-    m.querySelectorAll('.at-choice').forEach((b) => b.onclick = () => { p.opts[n.id] = +b.dataset.i; p.updated = now(); persist(); closeModal(); refresh(); });
+        <button class="btn btn-ghost" data-action="close-modal">${run ? L('Aufhören', 'Stop') : fresh ? L('Später wählen', 'Choose later') : L('Schließen', 'Close')}</button></div>`, { small: true });
+    m.querySelectorAll('.at-choice').forEach((b) => b.onclick = () => {
+      p.opts[n.id] = +b.dataset.i; p.updated = now(); persist(); closeModal(); refresh();
+      if (run && openOpts(p).length) setTimeout(nextOpt, 120);   // gleich die nächste offene Auswahl
+    });
     $('#at-unalloc', m).onclick = () => { closeModal(); p.nodes = p.nodes.filter((id) => id !== n.id); prune(p); p.updated = now(); persist(); refresh(); };
   }
 
@@ -219,8 +240,13 @@
     const p = plan(), name = A.masterNames[A.masterTab] || A.masterNames[0];
     const picks = p.masters[name] || [];
     const list = A.masters.filter((m) => m.master === name).sort((a, b) => a.tier - b.tier);
-    return `<div class="seg at-mtabs">${A.masterNames.map((m, i) => `<button class="${m === name ? 'on' : ''}" data-action="atlas-mtab" data-i="${i}">${esc(m)} <b>${(p.masters[m] || []).length}</b></button>`).join('')}</div>
-      <div class="at-mhead">${L('Gewählt', 'Selected')}: <b>${picks.length}</b> / ${MASTER_PICKS} · <span class="muted small">${L('Jede Reihe schaltest du im Spiel über Aufgaben des Meisters frei; alle drei Meister gelten gleichzeitig.', 'Each row is unlocked in game through the master’s missions; all three masters apply at the same time.')}</span></div>
+    const act = activeMaster(p);
+    return `<div class="seg at-mtabs">${A.masterNames.map((m, i) => `<button class="${m === name ? 'on' : ''}" data-action="atlas-mtab" data-i="${i}">${m === act ? `${icon('star')}` : ''}${esc(m)} <b>${(p.masters[m] || []).length}</b></button>`).join('')}</div>
+      <div class="at-mhead">${L('Gewählt', 'Selected')}: <b>${picks.length}</b> / ${MASTER_PICKS}
+        ${name === act ? `<span class="at-mactive">${icon('star')}${L('Aktiver Meister', 'Active master')}</span>`
+          : picks.length && A.edit ? `<button class="btn btn-sm" data-action="atlas-mactive" data-name="${esc(name)}">${L('Als aktiven Meister setzen', 'Make active master')}</button>` : ''}
+        ${A.edit ? '' : `<div class="at-mview">${icon('edit')}${L('Nur ansehen – zum Ändern im Atlas-Baum auf „Bearbeiten“ klicken.', 'View only – click “Edit” in the atlas tree to make changes.')}</div>`}
+        <div class="muted small">${L('Im Spiel ist immer nur ein Meister aktiv. Jede Reihe schaltest du über Aufgaben des Meisters frei. Die Auswahl der anderen Meister bleibt hier gespeichert, zählt aber nicht.', 'Only one master can be active in game. Each row is unlocked through the master’s missions. Picks for the other masters stay saved here but don’t count.')}</div></div>
       <div class="at-mgrid">${list.map((m) => `<button class="at-mcard ${picks.includes(m.name) ? 'on' : ''}" data-action="atlas-mpick" data-name="${esc(m.name)}" title="${esc(m.s.join(String.fromCharCode(10)))}">
           <img src="/atlas-art/${esc(m.icon)}.webp" alt="" loading="lazy"><b>${esc(m.name)}</b><span class="at-mtier">T${m.tier}</span>
           <small>${m.s.map(esc).join('<br>')}</small></button>`).join('')}</div>
@@ -231,7 +257,40 @@
   }
   const rerenderMasters = () => { const b = $a('#at-mbody'); if (b) b.innerHTML = masterHtml(); };
 
-  const refresh = () => { bar(); side(); draw(); };
+  const refresh = () => { bar(); tools(); side(); draw(); };
+
+  /** Im Bearbeiten-Modus: alles skillen, offene Optionen der Reihe nach wählen */
+  const openOpts = (p) => p.nodes.map((id) => A.nodes.get(id)).filter((n) => n?.o && p.opts?.[n.id] == null);
+  function allNodes() {   // alle Knoten, in einer Reihenfolge, in der jeder an einen früheren anschließt
+    const out = [], seen = new Set(A.trees.map((t) => t.root));
+    const queue = A.trees.map((t) => t.root).filter(Boolean);
+    while (queue.length) {
+      const cur = queue.shift(), tree = treeOf(A.nodes.get(cur));
+      for (const nb of A.adj.get(cur) || []) {
+        const n = A.nodes.get(nb);
+        if (seen.has(nb) || !usable(n) || n.k === 'root' || treeOf(n) !== tree) continue;
+        seen.add(nb); out.push(nb); queue.push(nb);
+      }
+    }
+    return out;
+  }
+  function tools() {
+    const el = $a('#at-tools');
+    if (!el) return;
+    el.hidden = !A.edit;
+    if (!A.edit) return;
+    const p = plan(), open = openOpts(p).length, missing = allNodes().filter((id) => !p.nodes.includes(id)).length;
+    el.innerHTML = `${missing ? `<button class="btn btn-sm" data-action="atlas-fill" title="${L('Alle Knoten in allen Bereichen skillen', 'Allocate every node in every area')}">${icon('check')}${L('Alles skillen', 'Allocate all')}</button>` : ''}
+      ${open ? `<button class="btn btn-sm at-open" data-action="atlas-nextopt" title="${L('Die Knoten mit Auswahl nacheinander öffnen', 'Open the choice nodes one after another')}"><span class="at-q">?</span>${L(`${open} ${open === 1 ? 'Option' : 'Optionen'} wählen`, `Choose ${open} ${open === 1 ? 'option' : 'options'}`)}</button>` : ''}
+      ${!missing && !open ? `<span class="muted small">${L('Alles geskillt, alle Optionen gewählt.', 'Everything allocated, all options chosen.')}</span>` : ''}
+      <button class="icon-btn" data-action="atlas-reset" title="${L('Zurücksetzen', 'Reset')}">${icon('refresh')}</button>`;
+  }
+  function nextOpt() {
+    const n = openOpts(plan())[0];
+    if (!n) { toast(L('Alle Optionen gewählt.', 'All options chosen.')); return; }
+    A.view = { cx: n.x, cy: n.y, s: Math.max(A.view?.s || 0, 0.22) }; draw();
+    openChoice(n, false, true);
+  }
 
   /* ---------------------------------------------------------- Zeichnen */
   function fit(t) {
@@ -250,7 +309,7 @@
     const { cx, cy, s } = A.view, p = plan(), alloc = new Set(p.nodes);
     const roots = new Set(A.trees.map((t) => t.root));
     const isOn = (id) => alloc.has(id) || roots.has(id);
-    const preview = new Set(A.hover ? shortestPath(p, A.hover) || [] : []);
+    const preview = new Set(A.edit && A.hover ? shortestPath(p, A.hover) || [] : []);
     const hits = new Set(A.results);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
@@ -263,6 +322,11 @@
       if (t.bg) {
         const im = img(t.bg), size = Math.max(t.w, t.h) + 1100;
         if (im) { ctx.globalAlpha = 0.55; ctx.drawImage(im, t.cx - size / 2, t.cy - size / 2, size, size); ctx.globalAlpha = 1; }
+      }
+      if (t.id !== 'main') {   // dünner Rahmen als Abgrenzung (Platz oben für den Namen)
+        const pd = 300, top = 330;
+        ctx.beginPath(); ctx.roundRect(t.cx - t.w / 2 - pd, t.cy - t.h / 2 - pd - top, t.w + 2 * pd, t.h + 2 * pd + top, 260);
+        ctx.lineWidth = Math.max(1 / s, 8); ctx.strokeStyle = 'rgba(233,194,122,0.28)'; ctx.stroke();
       }
       ctx.fillStyle = 'rgba(233,194,122,0.85)'; ctx.font = `650 ${Math.max(14 / s, 90)}px Segoe UI, sans-serif`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
@@ -323,10 +387,11 @@
       const fs = size * (FRAME[n.k] || 1.55);
       if (fim) ctx.drawImage(fim, n.x - fs / 2, n.y - fs / 2, fs, fs);
       else { ctx.beginPath(); ctx.arc(n.x, n.y, size / 2, 0, Math.PI * 2); ctx.lineWidth = 6; ctx.strokeStyle = on ? '#f0c977' : '#454c58'; ctx.stroke(); }
-      if (n.o && on) {
-        const ch = p.opts?.[n.id], r = Math.max(9 / s, 30), bx = n.x + fs * 0.36, by = n.y - fs * 0.36;
-        ctx.beginPath(); ctx.arc(bx, by, r, 0, Math.PI * 2); ctx.fillStyle = ch == null ? '#b5523b' : '#1d2330'; ctx.fill();
-        ctx.lineWidth = r * 0.18; ctx.strokeStyle = '#e9c27a'; ctx.stroke();
+      if (n.o) {   // Auswahl-Knoten: ? = noch nichts gewählt (rot, wenn geskillt), sonst die Nummer
+        const ch = on ? p.opts?.[n.id] : null, r = Math.max(9 / s, 30), bx = n.x + fs * 0.36, by = n.y - fs * 0.36;
+        ctx.globalAlpha = on ? 1 : 0.75;
+        ctx.beginPath(); ctx.arc(bx, by, r, 0, Math.PI * 2); ctx.fillStyle = !on ? '#2a303c' : ch == null ? '#b5523b' : '#1d2330'; ctx.fill();
+        ctx.lineWidth = r * 0.18; ctx.strokeStyle = '#e9c27a'; ctx.stroke(); ctx.globalAlpha = 1;
         ctx.fillStyle = '#f3dca6'; ctx.font = `700 ${r * 1.2}px Segoe UI, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(ch == null ? '?' : String(ch + 1), bx, by + r * 0.05);
       }
@@ -359,7 +424,7 @@
       ${n.s.length ? `<div class="tt-stats">${n.s.map((x) => esc(x).replace(/\n/g, '<br>')).join('<br>')}</div>` : ''}
       ${n.o ? `<div class="tt-opts">${n.o.map((t, i) => `<div class="${p.opts?.[n.id] === i ? 'on' : ''}"><b>${i + 1}</b> ${esc(t)}</div>`).join('')}</div>` : ''}
       ${n.f ? `<div class="tt-flavour">${esc(n.f)}</div>` : ''}
-      <div class="tt-hint">${alloc && n.o ? L('Klick: Option wählen oder entfernen', 'Click: choose option or remove') : alloc ? L('Klick: entfernen', 'Click: remove') : path ? L(`Klick: skillen (+${path.length} ${path.length === 1 ? 'Punkt' : 'Punkte'})`, `Click: allocate (+${path.length} ${path.length === 1 ? 'point' : 'points'})`) : L('Nicht erreichbar', 'Not reachable')}</div>`;
+      <div class="tt-hint">${!A.edit ? L('Zum Ändern oben auf „Bearbeiten“ klicken', 'Click “Edit” above to make changes') : alloc && n.o ? L('Klick: Option wählen oder entfernen', 'Click: choose option or remove') : alloc ? L('Klick: entfernen', 'Click: remove') : path ? L(`Klick: skillen (+${path.length} ${path.length === 1 ? 'Punkt' : 'Punkte'})`, `Click: allocate (+${path.length} ${path.length === 1 ? 'point' : 'points'})`) : L('Nicht erreichbar', 'Not reachable')}</div>`;
     el.hidden = false;
     const wrap = $a('#at-wrap').getBoundingClientRect();
     el.style.left = Math.min(mx + 18, wrap.width - el.offsetWidth - 8) + 'px';
@@ -368,6 +433,7 @@
 
   function toggle(n) {
     const p = plan();
+    if (!A.edit) { toast(L('Nur ansehen – zum Ändern oben auf „Bearbeiten“ klicken.', 'View only – click “Edit” above to make changes.')); return; }
     if (p.nodes.includes(n.id)) {
       if (n.o) { tip(null); openChoice(n, false); return; }
       p.nodes = p.nodes.filter((id) => id !== n.id); prune(p);
@@ -390,7 +456,9 @@
 
   function bind() {
     let drag = null;
-    canvas.addEventListener('pointerdown', (ev) => { drag = { x: ev.clientX, y: ev.clientY, cx: A.view.cx, cy: A.view.cy, moved: false }; canvas.setPointerCapture(ev.pointerId); });
+    canvas.addEventListener('mousedown', (ev) => { if (ev.button === 1) ev.preventDefault(); });   // kein Autoscroll mit der mittleren Taste
+    canvas.addEventListener('auxclick', (ev) => ev.preventDefault());
+    canvas.addEventListener('pointerdown', (ev) => { if (ev.button === 1) ev.preventDefault(); drag = { x: ev.clientX, y: ev.clientY, cx: A.view.cx, cy: A.view.cy, moved: false }; canvas.setPointerCapture(ev.pointerId); });
     canvas.addEventListener('pointermove', (ev) => {
       const r = canvas.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
       if (drag) {
@@ -404,7 +472,7 @@
       tip(n, mx, my);
     });
     canvas.addEventListener('pointerup', (ev) => {
-      if (drag && !drag.moved) { const r = canvas.getBoundingClientRect(); const n = nodeAt(ev.clientX - r.left, ev.clientY - r.top); if (n) toggle(n); }
+      if (drag && !drag.moved && ev.button === 0) { const r = canvas.getBoundingClientRect(); const n = nodeAt(ev.clientX - r.left, ev.clientY - r.top); if (n) toggle(n); }
       drag = null;
     });
     canvas.addEventListener('pointerleave', () => { A.hover = null; tip(null); draw(); });
@@ -412,24 +480,27 @@
   }
 
   /* ---------------------------------------------------------- Teilen */
-  const code = (p) => 'POE2A1:' + btoa(unescape(encodeURIComponent(JSON.stringify({ n: p.name, p: p.nodes.map(Number), o: p.opts || {}, m: p.masters || {} })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const code = (p) => 'POE2A1:' + btoa(unescape(encodeURIComponent(JSON.stringify({ n: p.name, p: p.nodes.map(Number), o: p.opts || {}, m: p.masters || {}, a: activeMaster(p) || undefined })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   function parseCode(c) {
     const j = JSON.parse(decodeURIComponent(escape(atob(c.trim().replace(/^POE2A1:/, '').replace(/-/g, '+').replace(/_/g, '/')))));
     const nodes = (j.p || []).map(String).filter((id) => A.nodes.has(id));
     const opts = Object.fromEntries(Object.entries(j.o || {}).filter(([id, i]) => nodes.includes(id) && Number.isInteger(i) && A.nodes.get(id).o?.[i]));
     const masters = Object.fromEntries(Object.entries(j.m || {}).map(([m, l]) => [m, (Array.isArray(l) ? l : []).filter((x) => A.masters.some((y) => y.master === m && y.name === x)).slice(0, MASTER_PICKS)]).filter(([, l]) => l.length));
-    return { id: uid(), name: j.n || L('Importierter Atlas', 'Imported atlas'), nodes, opts, masters, updated: now() };
+    const out = { id: uid(), name: j.n || L('Importierter Atlas', 'Imported atlas'), nodes, opts, masters, updated: now() };
+    if (masters[j.a]) out.master = j.a;
+    return out;
   }
 
   /* ---------------------------------------------------------- Einbinden */
-  async function mount(el) {
+  async function mount(el, opts = {}) {
+    A.embed = !!opts.embed;
     shell(el);
     canvas = $a('#at-canvas'); ctx = canvas.getContext('2d');
     const msg = $a('#at-msg');
     if (!A.data) {
       msg.innerHTML = `<span class="spinner"></span>${L('Lade den Atlas-Baum …', 'Loading the atlas tree …')}`;
       await load();
-      if (view.type !== 'atlas') return;
+      if (!canvas?.isConnected) return;   // inzwischen woanders hin gewechselt
     }
     if (A.error) { msg.innerHTML = `<b>${L('Atlas-Baum konnte nicht geladen werden', 'Could not load the atlas tree')}</b><br>${esc(A.error)}`; return; }
     msg.innerHTML = '';
@@ -441,16 +512,36 @@
   PAGES.atlas = {
     full: true, mount,
     update: () => { if (A.data && !A.error && canvas) refresh(); },
-    unmount: () => { ro?.disconnect(); ro = null; canvas = null; ctx = null; },
+    unmount,
+  };
+  function unmount() { ro?.disconnect(); ro = null; canvas = null; ctx = null; A.embed = false; $a('#at-tip')?.setAttribute('hidden', ''); }
+
+  /** Für die Build-Seite: Atlas-Plan eines Builds direkt dort anzeigen (p.atlas = ID in D.atlas) */
+  window.ATLAS = {
+    mount: (el, planId) => { if (A.planId !== planId) { A.view = null; A.edit = false; } A.planId = planId; return mount(el, { embed: true }); },
+    setEdit: (on) => { A.edit = !!on; },
+    update: () => { if (A.data && !A.error && canvas) refresh(); },
+    unmount,
+    toCode: (p) => ({ n: p.name, p: p.nodes.map(Number), o: p.opts || {}, m: p.masters || {}, a: activeMaster(p) || undefined }),
+    // aus einem Plan-Code: Knoten werden beim Laden des Atlas gegen die Daten geprüft (prepare)
+    fromCode: (j) => ({ id: uid(), name: String(j.n || L('Atlas', 'Atlas')), nodes: (Array.isArray(j.p) ? j.p : []).map(String),
+      opts: j.o && typeof j.o === 'object' ? j.o : {}, masters: j.m && typeof j.m === 'object' ? j.m : {}, ...(typeof j.a === 'string' ? { master: j.a } : {}), updated: now() }),
   };
 
   Object.assign(ACTIONS, {
     'atlas-zoom': (a) => zoomAt(parseFloat(a.dataset.z)),
     'atlas-fit': () => { fit(); draw(); },
     'atlas-jump': (a) => { fit(A.trees.find((t) => t.id === a.dataset.tree)); draw(); },
-    'atlas-side': () => { A.side = !A.side; side(); },
-    'atlas-reset': () => { const p = plan(); if (p.nodes.length || masterCount(p)) undoable(L('Atlas-Plan zurückgesetzt', 'Atlas plan reset'), () => { p.nodes = []; p.opts = {}; p.masters = {}; }); },
-    'atlas-new': () => { const p = { id: uid(), name: L(`Atlas ${D.atlas.length + 1}`, `Atlas ${D.atlas.length + 1}`), nodes: [], updated: now() }; D.atlas.push(p); A.planId = p.id; persist(); refresh(); },
+    'atlas-side': () => { A.side = !A.side; side(); bar(); },
+    'atlas-reset': () => {
+      const p = plan();
+      if (!p.nodes.length && !Object.keys(p.masters || {}).length) return;
+      askConfirm({ title: L('Atlas-Baum zurücksetzen?', 'Reset atlas tree?'), ok: L('Zurücksetzen', 'Reset'),
+        text: p.nodes.length ? L(`Alle ${p.nodes.length} geskillten Knoten, gewählten Optionen und Meister von „${p.name}“ werden entfernt.`, `All ${p.nodes.length} allocated nodes, chosen options and masters of “${p.name}” will be removed.`)
+          : L(`Die gewählten Atlas-Meister von „${p.name}“ werden entfernt.`, `The chosen atlas masters of “${p.name}” will be removed.`) },
+      () => undoable(L('Atlas-Plan zurückgesetzt', 'Atlas plan reset'), () => { const q = plan(); q.nodes = []; q.opts = {}; q.masters = {}; delete q.master; }));
+    },
+    'atlas-new': () => { const p = { id: uid(), name: L(`Atlas ${D.atlas.length + 1}`, `Atlas ${D.atlas.length + 1}`), nodes: [], updated: now() }; D.atlas.push(p); A.planId = p.id; A.edit = true; persist(); refresh(); },
     'atlas-rename': () => {
       const p = plan();
       const m = openModal(`${modalHead(L('Plan umbenennen', 'Rename plan'))}
@@ -468,27 +559,43 @@
         <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
         <button class="btn btn-primary" id="ap-ok">${L('Importieren', 'Import')}</button></div>`, { small: true });
       $('#ap-ok', m).onclick = () => {
-        try { const p = parseCode($('#ap-code', m).value); prune(p); D.atlas.push(p); A.planId = p.id; persist(); closeModal(); refresh(); toast(L(`„${p.name}“ importiert`, `“${p.name}” imported`)); }
+        try {
+          const p = parseCode($('#ap-code', m).value); prune(p);
+          if (A.embed) { const cur = plan(); Object.assign(cur, { nodes: p.nodes, opts: p.opts, masters: p.masters, master: p.master, updated: now() }); if (!cur.master) delete cur.master; }   // im Build: verknüpften Plan ersetzen
+          else { D.atlas.push(p); A.planId = p.id; }
+          persist(); closeModal(); refresh(); toast(L(`„${p.name}“ importiert`, `“${p.name}” imported`));
+        }
         catch { toast(L('Das ist kein gültiger Atlas-Code.', 'That is not a valid atlas code.')); }
       };
       $('#ap-code', m).focus();
     },
     'atlas-masters': () => openMasters(),
+    'atlas-fill': () => {
+      const p = plan(), add = allNodes().filter((id) => !p.nodes.includes(id));
+      if (!add.length) return;
+      undoable(L(`${add.length} Knoten geskillt`, `${add.length} nodes allocated`), () => { const q = plan(); q.nodes = [...q.nodes, ...add.filter((id) => !q.nodes.includes(id))]; });
+    },
+    'atlas-nextopt': () => nextOpt(),
     'atlas-mtab': (a) => { A.masterTab = +a.dataset.i; rerenderMasters(); },
     'atlas-mpick': (a) => {
+      if (!A.edit) { toast(L('Nur ansehen – zum Ändern im Atlas-Baum auf „Bearbeiten“ klicken.', 'View only – click “Edit” in the atlas tree to make changes.')); return; }
       const p = plan(), name = A.masterNames[A.masterTab] || A.masterNames[0];
       const l = (p.masters[name] ||= []), x = a.dataset.name;
       if (l.includes(x)) l.splice(l.indexOf(x), 1);
       else if (l.length >= MASTER_PICKS) { toast(L(`Höchstens ${MASTER_PICKS} Knoten pro Meister.`, `At most ${MASTER_PICKS} nodes per master.`)); return; }
       else l.push(x);
       if (!l.length) delete p.masters[name];
+      if (l.length) p.master = name; else if (p.master === name) delete p.master;   // wer gerade gewählt wird, ist aktiv
       p.updated = now(); persist(); rerenderMasters(); bar(); side();
     },
+    'atlas-edit': () => { A.edit = !A.edit; A.hover = null; refresh(); },
+    'atlas-mactive': (a) => {
+      if (!A.edit) return; const p = plan(); p.master = a.dataset.name; p.updated = now(); persist(); rerenderMasters(); bar(); side(); },
     'atlas-refresh': async () => { toast(L('Lade Atlas-Baum neu …', 'Reloading atlas tree …')); await load(true); if (A.error) toast(A.error); else refresh(); },
   });
 
   document.addEventListener('change', (ev) => {
     if (ev.target.dataset?.change !== 'atlas-plan') return;
-    A.planId = ev.target.value; refresh();
+    A.planId = ev.target.value; A.edit = false; refresh();
   });
 })();
