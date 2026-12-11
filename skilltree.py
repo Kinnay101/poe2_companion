@@ -41,6 +41,26 @@ def _fetch(url: str, timeout=60) -> bytes:
         return resp.read()
 
 
+def _edges(raw: dict) -> list:
+    """Verbindungen als [{from, to, orbitX?, orbitY?}]. Bis 0.5: eigene Liste „edges“. Ab 1.0 (Export 12/2026) stehen sie an
+    den Knoten: „out“ = gerade Verbindungen, „connections“ = [{to, orbit, orbitX, orbitY}] = Bögen (Kreismittelpunkt)."""
+    if "edges" in raw:
+        return raw["edges"]
+    found = {}
+    for nid, n in raw["nodes"].items():
+        arcs = {str(c["to"]): c for c in n.get("connections", []) if "to" in c}
+        for to in [str(t) for t in n.get("out", [])] + list(arcs):
+            key = frozenset((nid, to))
+            c = arcs.get(to)
+            if key in found and ("orbitX" in found[key] or not (c and "orbitX" in c)):
+                continue
+            e = {"from": nid, "to": to}
+            if c and "orbitX" in c:
+                e.update(orbitX=c["orbitX"], orbitY=c["orbitY"])
+            found[key] = e
+    return list(found.values())
+
+
 class SkillTree:
     def __init__(self, cache_dir: Path):
         self.dir = cache_dir
@@ -153,6 +173,7 @@ class SkillTree:
         shutil.rmtree(stage, ignore_errors=True)
 
     def _build(self, folder: Path, src: dict):
+        """Baut compact.json aus dem Export (Verbindungen: altes Format „edges“, ab 1.0 an den Knoten, siehe _edges)."""
         raw = json.loads((folder / "data.json").read_text(encoding="utf-8"))
         classes, valid_asc = [], set()
         for idx, c in enumerate(raw["classes"]):
@@ -231,7 +252,7 @@ class SkillTree:
             c["asc"] = [a for a in c["asc"] if a["id"] in used]
 
         edges = []
-        for e in raw["edges"]:
+        for e in _edges(raw):
             a, b = str(e["from"]), str(e["to"])
             if a not in nodes or b not in nodes:
                 continue
