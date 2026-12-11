@@ -1,0 +1,45 @@
+# Handy-/Web-Version auf GitHub Pages: https://kinnay101.github.io/poe2_companion/
+# Baut die App + fertige Spieldaten (tools/build_static.py) bei jedem Push auf main und einmal am Tag (neue Spieldaten).
+# Einmalig nötig: Repo → Settings → Pages → Source: „GitHub Actions“.
+name: Pages
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Zwischenspeicher (Spieldaten vom Vortag)
+        uses: actions/cache@v4
+        with:
+          path: cache
+          key: data-${{ github.run_id }}
+          restore-keys: data-
+      - name: Seite bauen
+        run: python tools/build_static.py _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

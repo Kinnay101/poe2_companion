@@ -3,7 +3,7 @@
    Daten aus den Spieldateien (RePoE), Bilder von poe2db – beides über den eigenen Server zwischengespeichert. */
 (() => {
   const A = { data: null, error: null, nodes: null, adj: null, edges: null, trees: [], planId: null, view: null, hover: null,
-    search: '', results: [], resultIdx: -1, side: true, img: {}, masters: [], masterNames: [], masterTab: 0,
+    search: '', results: [], resultIdx: -1, side: !matchMedia('(max-width: 760px)').matches, img: {}, masters: [], masterNames: [], masterTab: 0,
     embed: false, edit: false };   // edit: nur im Bearbeiten-Modus lassen sich Knoten, Optionen und Meister ändern   // embed: in der Build-Seite (ohne Plan-Auswahl; Import ersetzt den verknüpften Plan)
   const MASTER_PICKS = 4;
   const SIZE = { normal: 54, notable: 80, keystone: 110, jewel: 64 };
@@ -16,7 +16,7 @@
   async function load(refresh = false) {
     A.error = null;
     try {
-      const r = await fetch('/api/atlas' + (refresh ? '?refresh=1' : ''));
+      const r = await fetch('api/atlas' + (refresh ? '?refresh=1' : ''));
       const j = await r.json();
       if (!r.ok) throw new Error(j.error);
       prepare(j);
@@ -54,7 +54,7 @@
     if (!im) {
       im = A.img[path] = new Image();
       im.onload = () => draw();
-      im.src = `/atlas-art/${path}.webp`;
+      im.src = `atlas-art/${path}.webp`;
     }
     return im.complete && im.naturalWidth ? im : null;
   }
@@ -137,7 +137,9 @@
       <div class="tb-group">
         <button class="icon-btn" data-action="atlas-import" title="${L('Code einfügen', 'Paste code')}">${icon('download')}</button>
         <button class="icon-btn" data-action="atlas-share" title="${L('Als Code teilen', 'Share as code')}">${icon('share')}</button>
-        <button class="icon-btn" data-action="build-atlas-unlink" title="${L('Verknüpfung mit diesem Build lösen (der Plan bleibt im Atlas-Baum)', 'Unlink from this build (the plan stays in the atlas tree)')}">${icon('x')}</button>
+        ${A.entry ? `<button class="icon-btn" data-action="atlas-rename" title="${L('Umbenennen', 'Rename')}">${icon('edit')}</button>
+        <button class="icon-btn" data-action="entry-atlas-unlink" data-entry="${A.entry}" title="${L('Verknüpfung mit diesem Eintrag lösen (der Plan bleibt im Atlas-Baum)', 'Unlink from this entry (the plan stays in the atlas tree)')}">${icon('x')}</button>`
+        : `<button class="icon-btn" data-action="build-atlas-unlink" title="${L('Verknüpfung mit diesem Build lösen (der Plan bleibt im Atlas-Baum)', 'Unlink from this build (the plan stays in the atlas tree)')}">${icon('x')}</button>`}
       </div>` + barRest(p, pts) : `
       <div class="tb-group">
         <select class="select" data-change="atlas-plan">${D.atlas.map((t) => `<option value="${t.id}" ${t.id === p.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
@@ -203,7 +205,7 @@
     const m = activeMaster(p);
     if (!m) return `<button class="btn btn-sm" data-action="atlas-masters">${icon('star')}${L('Atlas-Meister', 'Atlas masters')}</button>`;
     return `<button class="btn btn-sm at-mbtn" data-action="atlas-masters" title="${esc(`${L('Aktiver Meister', 'Active master')}: ${m}\n${masterPicks(p, m).map((x) => x.name).join(', ')}`)}">${icon('star')}<b>${esc(m.split(/['’ ]/)[0])}</b>
-      ${masterPicks(p, m).map((x) => `<img src="/atlas-art/${esc(x.icon)}.webp" alt="">`).join('')}<span class="at-mcount">${masterCount(p)}/${MASTER_PICKS}</span></button>`;
+      ${masterPicks(p, m).map((x) => `<img src="atlas-art/${esc(x.icon)}.webp" alt="">`).join('')}<span class="at-mcount">${masterCount(p)}/${MASTER_PICKS}</span></button>`;
   }
   function optLine(p, n) {
     if (!n.o) return '';
@@ -215,7 +217,7 @@
     const parts = A.masterNames.filter((m) => m === activeMaster(p)).map((m) => {
       const picks = (p.masters?.[m] || []).map((name) => A.masters.find((x) => x.master === m && x.name === name)).filter(Boolean);
       if (!picks.length) return '';
-      return `<h4>${L('Aktiver Meister', 'Active master')}: ${esc(m)} · ${picks.length}/${MASTER_PICKS}</h4>${picks.map((x) => `<div class="at-mrow"><img src="/atlas-art/${esc(x.icon)}.webp" alt=""><div><b>${esc(x.name)}</b> <span class="muted small">T${x.tier}</span><div class="ts-line">${x.s.map(esc).join('<br>')}</div></div></div>`).join('')}`;
+      return `<h4>${L('Aktiver Meister', 'Active master')}: ${esc(m)} · ${picks.length}/${MASTER_PICKS}</h4>${picks.map((x) => `<div class="at-mrow"><img src="atlas-art/${esc(x.icon)}.webp" alt=""><div><b>${esc(x.name)}</b> <span class="muted small">T${x.tier}</span><div class="ts-line">${x.s.map(esc).join('<br>')}</div></div></div>`).join('')}`;
     }).join('');
     return parts;
   }
@@ -248,7 +250,7 @@
         ${A.edit ? '' : `<div class="at-mview">${icon('edit')}${L('Nur ansehen – zum Ändern im Atlas-Baum auf „Bearbeiten“ klicken.', 'View only – click “Edit” in the atlas tree to make changes.')}</div>`}
         <div class="muted small">${L('Im Spiel ist immer nur ein Meister aktiv. Jede Reihe schaltest du über Aufgaben des Meisters frei. Die Auswahl der anderen Meister bleibt hier gespeichert, zählt aber nicht.', 'Only one master can be active in game. Each row is unlocked through the master’s missions. Picks for the other masters stay saved here but don’t count.')}</div></div>
       <div class="at-mgrid">${list.map((m) => `<button class="at-mcard ${picks.includes(m.name) ? 'on' : ''}" data-action="atlas-mpick" data-name="${esc(m.name)}" title="${esc(m.s.join(String.fromCharCode(10)))}">
-          <img src="/atlas-art/${esc(m.icon)}.webp" alt="" loading="lazy"><b>${esc(m.name)}</b><span class="at-mtier">T${m.tier}</span>
+          <img src="atlas-art/${esc(m.icon)}.webp" alt="" loading="lazy"><b>${esc(m.name)}</b><span class="at-mtier">T${m.tier}</span>
           <small>${m.s.map(esc).join('<br>')}</small></button>`).join('')}</div>
       <p class="muted small">${L('Quelle', 'Source')}: poe2db (CC BY-NC-SA)</p>`;
   }
@@ -456,6 +458,7 @@
 
   function bind() {
     let drag = null;
+    pinchZoom(canvas, zoomAt, () => { drag = null; });   // Handy: zwei Finger zoomen
     canvas.addEventListener('mousedown', (ev) => { if (ev.button === 1) ev.preventDefault(); });   // kein Autoscroll mit der mittleren Taste
     canvas.addEventListener('auxclick', (ev) => ev.preventDefault());
     canvas.addEventListener('pointerdown', (ev) => { if (ev.button === 1) ev.preventDefault(); drag = { x: ev.clientX, y: ev.clientY, cx: A.view.cx, cy: A.view.cy, moved: false }; canvas.setPointerCapture(ev.pointerId); });
@@ -493,7 +496,7 @@
 
   /* ---------------------------------------------------------- Einbinden */
   async function mount(el, opts = {}) {
-    A.embed = !!opts.embed;
+    A.embed = !!opts.embed; A.entry = opts.entry || null;
     shell(el);
     canvas = $a('#at-canvas'); ctx = canvas.getContext('2d');
     const msg = $a('#at-msg');
@@ -514,11 +517,12 @@
     update: () => { if (A.data && !A.error && canvas) refresh(); },
     unmount,
   };
-  function unmount() { ro?.disconnect(); ro = null; canvas = null; ctx = null; A.embed = false; $a('#at-tip')?.setAttribute('hidden', ''); }
+  function unmount() { ro?.disconnect(); ro = null; canvas = null; ctx = null; A.embed = false; A.entry = null; $a('#at-tip')?.setAttribute('hidden', ''); }
 
   /** Für die Build-Seite: Atlas-Plan eines Builds direkt dort anzeigen (p.atlas = ID in D.atlas) */
   window.ATLAS = {
-    mount: (el, planId) => { if (A.planId !== planId) { A.view = null; A.edit = false; } A.planId = planId; return mount(el, { embed: true }); },
+    // opts.entry: eingebettet in einen Eintrag (Fenster) statt in einen Build; opts.edit: gleich im Bearbeiten-Modus
+    mount: (el, planId, opts = {}) => { if (A.planId !== planId) { A.view = null; A.edit = false; } A.planId = planId; if (opts.entry) A.edit = !!opts.edit; return mount(el, { embed: true, entry: opts.entry }); },
     setEdit: (on) => { A.edit = !!on; },
     update: () => { if (A.data && !A.error && canvas) refresh(); },
     unmount,

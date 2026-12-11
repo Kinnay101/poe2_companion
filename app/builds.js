@@ -4,6 +4,7 @@
 
 ICONS.shield = '<path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/>';
 ICONS.heart = '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>';
+ICONS.down = '<path d="M12 5v14M6 13l6 6 6-6"/>';
 
 let ITEMDB = null;   // { bases, uniques, gems, game }
 const BUILDS = { tab: 'overview', set: 1, slot: null, filter: '', cls: '', art: {}, pick: null, embed: null };   // embed: eingebetteter Baum 'tree:<id>' / 'atlas:<id>'
@@ -11,12 +12,12 @@ const BUILDS = { tab: 'overview', set: 1, slot: null, filter: '', cls: '', art: 
 async function loadItems() {
   if (ITEMDB) return ITEMDB;
   try {
-    const r = await fetch('/api/items');
+    const r = await fetch('api/items');
     if (r.ok) ITEMDB = await r.json();
   } catch { /* offline: ohne Bilder */ }
   return ITEMDB;
 }
-const artUrl = (art) => art ? `/item-art/${art}.webp` : '';
+const artUrl = (art) => art ? itemArtUrl(art) : '';
 
 /* ------------------------------------------------------------ Slots */
 const SLOTS = {
@@ -108,7 +109,7 @@ async function loadArtMeta(sheet) {
   if (BUILDS.art[sheet]) return;
   BUILDS.art[sheet] = 'loading';
   try {
-    const j = await (await fetch(`/tree-assets/${sheet}.json`)).json();
+    const j = await (await fetch(`tree-assets/${sheet}.json`)).json();
     BUILDS.art[sheet] = j;
     if (view.type === 'builds') renderBuilds();
   } catch { BUILDS.art[sheet] = 'error'; }
@@ -122,7 +123,7 @@ function portrait(p, size = 56) {
   const f = meta?.frames?.[key]?.frame, total = meta?.meta?.size;
   if (!f || !total) return `<span class="bp-portrait" style="--s:${size}px">${icon('shield')}</span>`;
   const k = size / f.w;
-  return `<span class="bp-portrait" style="--s:${size}px;background-image:url('/tree-assets/${sheet}.webp');background-size:${total.w * k}px ${total.h * k}px;background-position:${-f.x * k}px ${-f.y * k}px"></span>`;
+  return `<span class="bp-portrait" style="--s:${size}px;background-image:url('tree-assets/${sheet}.webp');background-size:${total.w * k}px ${total.h * k}px;background-position:${-f.x * k}px ${-f.y * k}px"></span>`;
 }
 
 const ascName = (p) => {
@@ -144,15 +145,65 @@ function buildCard(p) {
     <div class="bp-card-side">
       ${(p.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}
       <button class="icon-btn bp-fav ${p.fav ? 'on' : ''}" data-action="build-fav" data-id="${p.id}" title="${L('Favorit', 'Favourite')}">${icon('heart')}</button>
+      <button class="icon-btn bp-more" data-action="build-menu" data-id="${p.id}" title="${L('Mehr', 'More')}">${icon('dots')}</button>
     </div>
   </article>`;
+}
+
+/* Kleines Menü an der Karte (Drei Punkte): Bearbeiten, Duplizieren, Teilen, Plan-Code kopieren, verschieben, löschen */
+let popEl = null;
+function closePop() { popEl?.remove(); popEl = null; document.removeEventListener('mousedown', popOutside, true); window.removeEventListener('keydown', popKey, true); }
+const popOutside = (ev) => { if (popEl && !popEl.contains(ev.target)) closePop(); };
+const popKey = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); closePop(); } };
+function openPop(btn, items) {
+  closePop();
+  popEl = document.createElement('div');
+  popEl.className = 'pop-menu';
+  popEl.innerHTML = items.map((it, k) => (it === '-' ? '<hr>' : `<button data-k="${k}" class="${it.danger ? 'danger' : ''}" ${it.off ? 'disabled' : ''}>${icon(it.icon)}<span>${esc(it.label)}</span></button>`)).join('');
+  document.body.appendChild(popEl);
+  const r = btn.getBoundingClientRect(), w = popEl.offsetWidth, h = popEl.offsetHeight;
+  popEl.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w))}px`;
+  popEl.style.top = `${r.bottom + 4 + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 4) : r.bottom + 4}px`;
+  popEl.addEventListener('click', (ev) => { const b = ev.target.closest('button[data-k]'); if (!b) return; ev.stopPropagation(); const it = items[+b.dataset.k]; closePop(); it.run(); });
+  setTimeout(() => { document.addEventListener('mousedown', popOutside, true); window.addEventListener('keydown', popKey, true); });
+}
+let refreshing = null;
+async function runRefresh(p, auto) {
+  if (refreshing) return;
+  refreshing = p.id;
+  try {
+    const before = p.meta.src.lv, changed = await refreshBuild(p);
+    if (changed) toast(L(`„${p.name}“ von poe.ninja aktualisiert${before && p.meta.src.lv !== before ? ` (Level ${before} → ${p.meta.src.lv})` : ''}.`, `“${p.name}” updated from poe.ninja${before && p.meta.src.lv !== before ? ` (level ${before} → ${p.meta.src.lv})` : ''}.`));
+    else if (!auto) toast(L('Schon aktuell – keine Änderung auf poe.ninja.', 'Already up to date – nothing changed on poe.ninja.'));
+  } catch (err) {
+    if (!auto) toast(L(`Aktualisieren fehlgeschlagen: ${err.message}`, `Refresh failed: ${err.message}`));
+  } finally { refreshing = null; }
+  if (view.type === 'builds') renderBuilds();
+}
+
+/** Reihenfolge der Liste: Favoriten zuerst, dann eigene Reihenfolge (ord, nach „Nach oben/unten“), neue Builds ohne ord ganz oben */
+const listOrder = (a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (a.ord ?? -1) - (b.ord ?? -1) || String(b.updated).localeCompare(String(a.updated));
+function moveBuild(p, dir) {
+  const same = D.trees.filter((t) => !!t.fav === !!p.fav).sort(listOrder);
+  same.forEach((t, k) => { t.ord = k; });
+  const k = same.indexOf(p), j = k + dir;
+  if (j < 0 || j >= same.length) return;
+  [same[k].ord, same[j].ord] = [same[j].ord, same[k].ord];
+  persist(); renderBuilds();
+}
+function duplicateBuild(p) {
+  const c = JSON.parse(JSON.stringify(p));
+  c.id = uid(); c.name = `${p.name} ${L('(Kopie)', '(copy)')}`; c.created = c.updated = now(); delete c.ord; delete c.fav;
+  if (p.atlas) { const a = D.atlas?.find((x) => x.id === p.atlas); if (a) { const ac = { ...JSON.parse(JSON.stringify(a)), id: uid(), name: `${a.name} ${L('(Kopie)', '(copy)')}`, updated: now() }; D.atlas.push(ac); c.atlas = ac.id; } }
+  D.trees.push(c); persist(); renderBuilds();
+  toast(L(`„${c.name}“ angelegt.`, `“${c.name}” created.`));
 }
 
 function buildList() {
   const q = BUILDS.filter.trim().toLowerCase();
   const list = D.trees.filter((p) => (!BUILDS.cls || p.cls === +BUILDS.cls)
     && (!q || [p.name, p.meta?.author, ...(p.tags || [])].some((s) => String(s || '').toLowerCase().includes(q))))
-    .sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || String(b.updated).localeCompare(String(a.updated)));
+    .sort(listOrder);
   const classes = TREE.data?.classes || [];
   return `<div class="page-head"><div><h1>Builds</h1><p>${L('Deine Builds und Guides: Skill Tree, Gems und Ausrüstung an einem Ort.', 'Your builds and guides: skill tree, gems and equipment in one place.')}</p></div>
       <span class="spacer"></span>
@@ -201,6 +252,12 @@ function overviewTab(p) {
       <button class="btn" data-action="build-tab" data-tab="tree">${icon('tree')}${L('Passivbaum ansehen', 'View passive tree')}</button>
       ${treeSummary(p)}
       ${m.file ? `<p class="muted small">${L('Importiert aus', 'Imported from')} ${esc(m.file)}</p>` : ''}
+      ${m.src?.url ? `<div class="bp-ninja">
+        <div><b>poe.ninja</b> <a href="${esc(/^https?:/.test(m.src.url) ? m.src.url : 'https://poe.ninja/poe2/builds')}" target="_blank" rel="noopener">${L('Charakter öffnen', 'Open character')}</a></div>
+        <div class="muted small">${L('Zuletzt geprüft', 'Last checked')}: ${m.src.at ? fmtDate(m.src.at) : '–'}</div>
+        <div class="bp-ninja-row"><button class="btn btn-sm" data-action="build-refresh" data-id="${p.id}">${icon('refresh')}${L('Aktualisieren', 'Refresh')}</button>
+          <label class="bp-auto small"><input type="checkbox" data-action="build-auto" data-id="${p.id}" ${m.src.auto === false ? '' : 'checked'}> ${L('Beim Öffnen automatisch (höchstens stündlich)', 'Automatically when opened (at most hourly)')}</label></div>
+        <p class="muted small">${L('Überschreibt Passivbaum, Gems und Ausrüstung mit dem Stand auf poe.ninja. Name, Notizen, Stichworte und Atlas bleiben.', 'Replaces passive tree, gems and equipment with the poe.ninja state. Name, notes, tags and atlas stay.')}</p></div>` : ''}
       <p class="muted small">${L('Angelegt', 'Created')}: ${fmtDate(p.created || p.updated)} · ${L('Geändert', 'Updated')}: ${fmtDate(p.updated)}</p>
     </div></div>`;
 }
@@ -233,11 +290,21 @@ function gearTab(p) {
   </div>`;
 }
 
+/** Gesockelte Runen/Soul Cores (aus PoB: „Rune: …“-Zeilen), gleiche zusammengefasst; leere Sockel extra */
+function runeLine(it) {
+  const runes = it.runes || [], free = Math.max(0, (it.sockets || 0) - runes.length);
+  if (!runes.length && !free) return '';
+  const count = new Map();
+  for (const r of runes) count.set(r, (count.get(r) || 0) + 1);
+  return `<div class="bp-runes"><span class="muted small">${L('Sockel', 'Sockets')}</span>${[...count].map(([r, n]) => `<span class="bp-rune">${esc(r)}${n > 1 ? ` ×${n}` : ''}</span>`).join('')}${free ? `<span class="bp-rune empty">${L(`${free} leer`, `${free} empty`)}</span>` : ''}</div>`;
+}
+
 function itemPanel(it, key) {
   return `<div class="bp-item r-${it.rarity || 'normal'}">
     <div class="bp-item-head">${it.art ? `<img src="${artUrl(it.art)}" alt="" onerror="this.remove()">` : ''}
       <div><div class="bp-item-name">${esc(it.name || it.base || L('Nur Notiz', 'Note only'))}</div>${it.name && it.base ? `<div class="bp-item-base">${esc(it.base)}</div>` : ''}
       <div class="muted small">${esc(slotLabel(key))}${it.lv ? ` · ${L('Level', 'Level')} ${esc(lvShort(it.lv))}` : ''}</div></div></div>
+    ${runeLine(it)}
     ${(it.mods || []).length ? `<div class="bp-mods">${it.mods.map((m) => `<div class="m-${m.k}">${esc(m.t).replace(/\n/g, '<br>')}</div>`).join('')}</div>` : ''}
     ${it.note ? `<div class="bp-item-note">${esc(it.note)}</div>` : ''}
     <div class="bp-item-actions">
@@ -347,22 +414,39 @@ function supportFits(skillId, supId) {
 }
 const gemImg = (d) => (d.icon || d.art) ? `<img src="${artUrl(d.icon || d.art)}" alt="" loading="lazy" onerror="this.remove()">` : '';
 
+/** Gruppe eines Skills nach den Gem-Tags (wie bei Mobalytics: Hauptskills oben, Flüche, Spirit, Meta darunter) */
+const GEM_GROUPS = [['main', () => L('Skills', 'Skills')], ['minion', () => L('Diener', 'Minions')], ['curse', () => L('Flüche & Marken', 'Curses & marks')],
+  ['spirit', () => L('Spirit & dauerhafte Buffs', 'Spirit & persistent buffs')], ['meta', () => L('Meta & Auslöser', 'Meta & triggers')]];
+function gemGroup(id) {
+  const t = new Set(gemData(id).tags);
+  if (t.has('Meta')) return 'meta';
+  if (t.has('Minion')) return 'minion';
+  if (t.has('Curse') || t.has('Mark')) return 'curse';
+  if (t.has('Persistent') || t.has('Aura') || t.has('Herald')) return 'spirit';
+  return 'main';
+}
+
 function gemsTab(p) {
   const skills = p.skills || [];
+  const by = new Map(GEM_GROUPS.map(([k]) => [k, []]));
+  skills.forEach((sk, i) => by.get(gemGroup(sk.id)).push(skillCard(sk, i)));
+  const used = GEM_GROUPS.filter(([k]) => by.get(k).length);
   return `${skills.length ? `<p class="muted small gm-hint">${L('Fahre über ein Gem für Details, klicke zum Bearbeiten (Level, Notiz, Reihenfolge).', 'Hover a gem for details, click to edit (level, note, order).')}</p>` : ''}
-    <div class="gm-grid">${skills.map(skillCard).join('')}
+    <div class="gm-groups">${used.map(([k, label]) => `<section class="gm-group">
+        ${used.length > 1 ? `<h3 class="gm-group-h">${esc(label())}<span>${by.get(k).length}</span></h3>` : ''}
+        <div class="gm-rows">${by.get(k).join('')}</div></section>`).join('')}
       <div class="gm-card gm-add"><div class="gm-add-title">${icon('plus')}${L('Skill hinzufügen', 'Add skill')}</div>${gemPicker('new', L('Skill-Gem suchen (Name oder Tag, z. B. „Fire“) …', 'Search skill gem (name or tag, e.g. “Fire”) …'))}</div>
     </div>`;
 }
 
 function skillCard(sk, i) {
   const d = gemData(sk.id);
-  return `<div class="gm-card">
-    <button class="gm-skill c-${d.color}" data-action="gem-edit" data-i="${i}" data-gem="${esc(sk.id)}">
+  return `<div class="gm-card gm-row">
+    <div class="gm-main"><button class="gm-skill c-${d.color}" data-action="gem-edit" data-i="${i}" data-gem="${esc(sk.id)}">
       <span class="gm-icon">${gemImg(d)}<b class="gm-num">${i + 1}</b></span>
       <span class="gm-name">${esc(d.n)}${sk.lv?.length ? `<small class="gm-lv">${esc(lvShort(sk.lv))}</small>` : ''}</span>
     </button>
-    ${sk.text ? `<div class="gm-note">${esc(sk.text)}</div>` : ''}
+    ${sk.text ? `<div class="gm-note">${esc(sk.text)}</div>` : ''}</div>
     <div class="gm-sups">${(sk.supports || []).map((su, j) => {
       const s = gemData(su.id), fit = supportFits(sk.id, su.id);
       return `<button class="gm-sup c-${s.color} ${s.shown === 2 ? 'lin' : ''} ${fit === false ? 'bad' : ''}" data-action="gem-edit" data-i="${i}" data-j="${j}" data-gem="${esc(su.id)}">
@@ -593,7 +677,32 @@ PAGES.builds = {
 
 const curBuild = () => D.trees.find((t) => t.id === view.id);
 Object.assign(ACTIONS, {
-  'build-open': (a, ev) => { if (ev.target.closest('.bp-fav')) return; BUILDS.tab = 'overview'; TREE.edit = false; BUILDS.slot = null; setView({ type: 'builds', id: a.dataset.id }); },
+  'build-menu': (a) => {
+    const p = D.trees.find((t) => t.id === a.dataset.id);
+    if (!p) return;
+    const same = D.trees.filter((t) => !!t.fav === !!p.fav).sort(listOrder), k = same.indexOf(p);
+    const filtered = !!(BUILDS.filter.trim() || BUILDS.cls);
+    openPop(a, [
+      { icon: 'edit', label: L('Bearbeiten (Name, Klasse, Stichworte)', 'Edit (name, class, tags)'), run: () => ACTIONS['build-edit']({ dataset: { id: p.id } }) },
+      { icon: 'copy', label: L('Duplizieren', 'Duplicate'), run: () => duplicateBuild(p) },
+      { icon: 'share', label: L('Teilen / exportieren …', 'Share / export …'), run: () => openExport(p.id) },
+      { icon: 'code', label: L('Plan-Code kopieren', 'Copy plan code'), run: async () => copy(await planCode(p)) },
+      ...(p.meta?.src?.url ? [{ icon: 'refresh', label: L('Von poe.ninja aktualisieren', 'Refresh from poe.ninja'), run: () => runRefresh(p, false) }] : []),
+      '-',
+      { icon: 'up', label: L('Nach oben', 'Move up'), off: k <= 0 || filtered, run: () => moveBuild(p, -1) },
+      { icon: 'down', label: L('Nach unten', 'Move down'), off: k >= same.length - 1 || filtered, run: () => moveBuild(p, 1) },
+      '-',
+      { icon: 'trash', label: L('Löschen', 'Delete'), danger: true, run: () => ACTIONS['build-delete']({ dataset: { id: p.id } }) },
+    ]);
+  },
+  'build-open': (a, ev) => {
+    if (ev.target.closest('.bp-fav, .bp-more')) return;
+    BUILDS.tab = 'overview'; TREE.edit = false; BUILDS.slot = null; setView({ type: 'builds', id: a.dataset.id });
+    const p = D.trees.find((t) => t.id === a.dataset.id), src = p?.meta?.src;
+    if (src?.url && src.auto !== false && Date.now() - Date.parse(src.at || 0) > 3600e3) runRefresh(p, true);
+  },
+  'build-refresh': (a) => { const p = D.trees.find((t) => t.id === a.dataset.id); if (p) runRefresh(p, false); },
+  'build-auto': (a) => { const p = D.trees.find((t) => t.id === a.dataset.id); if (!p?.meta?.src) return; p.meta.src.auto = a.checked; persist(); },
   'build-tab': (a) => { BUILDS.tab = a.dataset.tab; renderBuilds(); },
   'gem-edit': (a) => openGemEditor(curBuild(), +a.dataset.i, a.dataset.j != null ? +a.dataset.j : null),
   'build-atlas-new': () => {
@@ -625,8 +734,8 @@ Object.assign(ACTIONS, {
     BUILDS.tab = 'overview'; TREE.edit = true; setView({ type: 'builds', id: p.id });   // neuer Build: Baum gleich bearbeitbar
     ACTIONS['build-edit']();
   },
-  'build-edit': () => {
-    const p = curBuild();
+  'build-edit': (a) => {
+    const p = D.trees.find((t) => t.id === a?.dataset?.id) || curBuild();
     const classes = TREE.data.classes;
     const m = openModal(`${modalHead(L('Build bearbeiten', 'Edit build'))}
       <div class="modal-body">
@@ -653,8 +762,9 @@ Object.assign(ACTIONS, {
     };
     $('#be-name', m).select();
   },
-  'build-delete': () => {
-    const p = curBuild();
-    undoable(L(`„${p.name}“ gelöscht`, `“${p.name}” deleted`), () => { D.trees = D.trees.filter((t) => t.id !== p.id); view = { type: 'builds' }; if (TREE.planId === p.id) TREE.planId = null; });
+  'build-delete': (a) => {
+    const p = D.trees.find((t) => t.id === a?.dataset?.id) || curBuild();
+    if (!p) return;
+    undoable(L(`„${p.name}“ gelöscht`, `“${p.name}” deleted`), () => { D.trees = D.trees.filter((t) => t.id !== p.id); if (view.id === p.id) view = { type: 'builds' }; if (TREE.planId === p.id) TREE.planId = null; });
   },
 });

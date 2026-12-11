@@ -176,11 +176,168 @@ async function parsePlanCode(code) {
     return { plan: { id: uid(), name: j.n || L('Importierter Plan', 'Imported plan'), cls: j.c, asc: j.a, nodes, updated: now() }, unknown: (j.p || []).length - nodes.length };
   }
   if (code.startsWith('{')) return buildToPlan(JSON.parse(code));   // Inhalt einer .build-Datei
+  if (/^(https?:\/\/|pob2:)/i.test(code)) {   // pobb.in / pastebin / poe.ninja → Server holt den PoB-Code
+    const res = await parsePoB(await fetchPoB(code));
+    const ch = ninjaChar(code);
+    if (ch) {   // poe.ninja-Charakter: Quelle merken → „Aktualisieren“ (poe.ninja holt den Charakter regelmäßig neu)
+      res.plan.name = `${ch} · ${res.plan.name.replace(/ \(PoB\)$/, '')}`;
+      res.plan.meta = { ...(res.plan.meta || {}), src: { url: code.replace(/#.*$/, ''), at: now(), lv: +(res.plan.name.match(/Lv (\d+)/)?.[1] || 0) } };
+    }
+    return res;
+  }
+  if (/^[A-Za-z0-9_\-+/=\s]{40,}$/.test(code)) return parsePoB(code);   // Path-of-Building-Code
   throw new Error();
 }
 
+/* ------------------------------------------------------------ Path of Building (PoE2)
+   Code = base64url(zlib(XML)). XML <PathOfBuilding2>: <Build level className ascendClassName>,
+   <Tree activeSpec><Spec ascendancyInternalId nodes="1,2,…"><WeaponSet1 nodes>…</Spec></Tree>,
+   <Skills activeSkillSet><SkillSet id><Skill label enabled><Gem gemId level/></Skill></SkillSet></Skills>,
+   <Items activeItemSet><Item id>Rohtext</Item><ItemSet id><Slot name itemId/></ItemSet></Items>, <Notes>. */
+const POB_SLOTS = { 'Weapon 1': 'Weapon1', 'Weapon 2': 'Offhand1', 'Weapon 1 Swap': 'Weapon2', 'Weapon 2 Swap': 'Offhand2', Helmet: 'Helm',
+  'Body Armour': 'BodyArmour', Gloves: 'Gloves', Boots: 'Boots', Amulet: 'Amulet', 'Ring 1': 'Ring', 'Ring 2': 'Ring2', Belt: 'Belt',
+  'Flask 1': 'Flask1', 'Flask 2': 'Flask2', 'Charm 1': 'Charm1', 'Charm 2': 'Charm2', 'Charm 3': 'Charm3' };
+
+async function fetchPoB(url) {
+  const r = await fetch('api/pob?url=' + encodeURIComponent(url));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || L('Laden fehlgeschlagen', 'Download failed'));
+  return j.code;
+}
+/** Charaktername aus einem poe.ninja-Link (Charakterseite oder pob2://poeninja/…), sonst '' */
+function ninjaChar(url) {
+  const m = String(url).match(/poe\.ninja\/poe2\/builds\/[^/]+\/character\/[^/]+\/([^/?#]+)/i) || String(url).match(/^pob2:\/*poeninja\/.*[?&]name=([^&#]+)/i);
+  try { return m ? decodeURIComponent(m[1]) : ''; } catch { return m[1]; }
+}
+
+/** Build von seiner Quelle (poe.ninja) neu laden: Baum, Aszendenz, Waffensets, Gems, Ausrüstung. Name, Notizen, Stichworte, Atlas bleiben.
+ *  Gibt zurück, ob sich etwas geändert hat. */
+async function refreshBuild(p) {
+  const src = p.meta?.src;
+  if (!src?.url || !TREE.nodes) return false;
+  const { plan } = await parsePoB(await fetchPoB(src.url));
+  const sig = (x) => JSON.stringify([x.cls, x.asc, [...x.nodes].sort(), x.ws || {}, x.skills || [], x.gear || {}]);
+  const changed = sig(plan) !== sig(p);
+  const lv = +(plan.name.match(/Lv (\d+)/)?.[1] || 0);
+  if (changed) {
+    Object.assign(p, { cls: plan.cls, asc: plan.asc, nodes: plan.nodes, skills: plan.skills || [], gear: plan.gear || {} });
+    if (plan.ws) p.ws = plan.ws; else delete p.ws;
+    delete p.lv;
+    if (src.lv && lv && src.lv !== lv && p.name.includes(`Lv ${src.lv}`)) p.name = p.name.replace(`Lv ${src.lv}`, `Lv ${lv}`);
+    p.updated = now();
+  }
+  p.meta.src = { ...src, at: now(), lv: lv || src.lv };
+  persist();
+  return changed;
+}
+
+async function parsePoB(code) {
+  let xml;
+  try {
+    const bytes = fromB64(code.replace(/\s+/g, '').replace(/=+$/, ''));
+    xml = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'))).text();
+  } catch { throw new Error(L('Das ist kein gültiger Path-of-Building-Code.', 'That is not a valid Path of Building code.')); }
+  const doc = new DOMParser().parseFromString(xml, 'text/xml');
+  const root = doc.documentElement;
+  if (!root || root.nodeName === 'parsererror' || doc.querySelector('parsererror')) throw new Error(L('Der PoB-Code ließ sich nicht lesen.', 'Could not read the PoB code.'));
+  if (root.nodeName === 'PathOfBuilding') throw new Error(L('Das ist ein Code aus Path of Building für PoE 1, nicht für PoE 2.', 'That is a Path of Building code for PoE 1, not PoE 2.'));
+  const kids = (el, name) => el ? [...el.children].filter((c) => c.nodeName === name) : [];
+  const pick = (list, idx) => list[Math.max(0, (+idx || 1) - 1)] || list[0];
+  const build = kids(root, 'Build')[0];
+
+  // Baum: aktive Spec
+  const treeEl = kids(root, 'Tree')[0], spec = pick(kids(treeEl, 'Spec'), treeEl?.getAttribute('activeSpec'));
+  const raw = (spec?.getAttribute('nodes') || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const nodes = raw.filter((id) => TREE.nodes.has(id) && !['start', 'ascStart'].includes(TREE.nodes.get(id).k));   // Startknoten zählen nicht
+  const ws = {};
+  for (const k of [1, 2]) for (const id of (kids(spec, 'WeaponSet' + k)[0]?.getAttribute('nodes') || '').split(',')) if (TREE.nodes.has(id.trim())) ws[id.trim()] = k;
+  const ascId = spec?.getAttribute('ascendancyInternalId') || '';
+  const ascName = build?.getAttribute('ascendClassName') || '', clsName = build?.getAttribute('className') || '';
+  let cls = TREE.data.classes.find((c) => c.asc.some((a) => a.id === ascId || a.name === ascName))
+    || TREE.data.classes.find((c) => c.name.toLowerCase() === clsName.toLowerCase());
+  if (!cls) {   // über den Startknoten, an dem der Baum hängt
+    const set = new Set(nodes);
+    const start = [...TREE.nodes.values()].find((n) => n.k === 'start' && [...TREE.adj.get(n.id)].some((nb) => set.has(nb)));
+    cls = TREE.data.classes.find((c) => start?.c?.includes(c.idx)) || TREE.data.classes[0];
+  }
+  const asc = cls.asc.find((a) => a.id === ascId || a.name === ascName)?.id || cls.asc[0]?.id || null;
+
+  // Gems: aktives Skill-Set, pro Gruppe der erste aktive Skill + Supports
+  const skillsEl = kids(root, 'Skills')[0];
+  const sets = kids(skillsEl, 'SkillSet');
+  const groups = sets.length ? kids(pick(sets, skillsEl?.getAttribute('activeSkillSet')), 'Skill') : kids(skillsEl, 'Skill');
+  const skills = [];
+  for (const g of groups) {
+    if (g.getAttribute('source')) continue;   // von Items gewährte Skills
+    const gems = kids(g, 'Gem').map((x) => x.getAttribute('gemId')).filter((id) => id && ITEMDB?.gems?.[id]);
+    const act = gems.filter((id) => gemData(id).kind !== 's'), sup = gems.filter((id) => gemData(id).kind === 's');
+    if (!act.length) continue;
+    const label = g.getAttribute('label') || '';
+    act.forEach((id, k) => {
+      const sups = k ? [] : sup.map((x) => ({ id: x }));
+      if (!sups.length && skills.some((x) => x.id === id)) return;   // gleicher Skill nochmal ohne Supports (z. B. zweites Waffenset)
+      skills.push({ id, ...(label && !k ? { text: label } : {}), supports: sups });
+    });
+  }
+
+  // Ausrüstung: aktives Item-Set
+  const itemsEl = kids(root, 'Items')[0];
+  const items = new Map(kids(itemsEl, 'Item').map((it) => [it.getAttribute('id'), [...it.childNodes].filter((n) => n.nodeType === 3).map((n) => n.nodeValue).join('')]));
+  const iset = pick(kids(itemsEl, 'ItemSet'), itemsEl?.getAttribute('activeItemSet'));
+  const gear = {};
+  for (const sl of kids(iset, 'Slot')) {
+    const key = POB_SLOTS[sl.getAttribute('name')], text = items.get(sl.getAttribute('itemId'));
+    if (key && text && !gear[key]) { const it = parsePoBItem(text); if (it) gear[key] = it; }
+  }
+
+  const lvl = +build?.getAttribute('level') || 0;
+  const plan = {
+    id: uid(), name: `${cls.asc.find((a) => a.id === asc)?.name || cls.name}${lvl ? ` · Lv ${lvl}` : ''} (PoB)`,
+    cls: cls.idx, asc, nodes, created: now(), updated: now(),
+  };
+  if (Object.keys(ws).length) plan.ws = ws;
+  // Build aus älterer Liga: fehlende Knoten auf dem Weg ergänzen; PoB kennt keine Skill-Reihenfolge → nächstgelegene Notables zuerst
+  const repaired = repairPlan(plan);
+  plan.nodes = levelOrder(plan);
+  if (skills.length) plan.skills = skills;
+  if (Object.keys(gear).length) plan.gear = gear;
+  const notes = (kids(root, 'Notes')[0]?.textContent || '').replace(/\^x[0-9A-Fa-f]{6}|\^\d/g, '').trim();   // PoB-Farbcodes raus
+  if (notes) plan.notes = notes;
+  return { plan, unknown: raw.filter((id) => !TREE.nodes.has(id)).length, repaired };
+}
+
+/** Item-Rohtext aus PoB: „Rarity: RARE“, Name, Grundtyp, „Schlüssel: Wert“-Zeilen, „Implicits: n“, dann Mods mit {…}-Präfixen */
+function parsePoBItem(text) {
+  const lines = String(text).replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const ri = lines.findIndex((l) => /^Rarity:/i.test(l));
+  if (ri < 0) return null;
+  const rarity = RARITY[lines[ri].split(':')[1].trim().toLowerCase()] || 'normal';
+  const two = rarity === 'rare' || rarity === 'unique';
+  const name = lines[ri + 1] || '', base = two ? (lines[ri + 2] || '') : '';
+  const rest = lines.slice(ri + (two ? 3 : 2));
+  const ii = rest.findIndex((l) => /^Implicits:\s*\d+/i.test(l));
+  const nImp = ii >= 0 ? +rest[ii].match(/\d+/)[0] : 0;
+  const modLines = ii >= 0 ? rest.slice(ii + 1) : rest.filter((l) => !/^[A-Za-z][A-Za-z ]{1,30}:\s/.test(l));
+  const mods = modLines.map((l, i) => {
+    if (/^(Corrupted|Mirrored|Unidentified)$/i.test(l)) return { t: l, k: 'corrupt' };
+    const tags = (l.match(/^(\{[^}]*\})+/) || [''])[0];
+    const t = l.slice(tags.length).trim();
+    // {rune}/{enchant} zuerst: PoB zählt Rune-Wirkungen und Verzauberungen zu den Implicits
+    const k = /\{(rune|enchant)\}/i.test(tags) ? 'rune' : i < nImp ? 'implicit' : /\{crafted\}/i.test(tags) ? 'crafted' : /\{fractured\}/i.test(tags) ? 'fractured' : /\{desecrated\}/i.test(tags) ? 'desecrated' : 'mod';
+    return t ? { t, k } : null;
+  }).filter(Boolean);
+  const it = { name: two ? name : (rarity === 'magic' ? name : ''), base: two ? base : name, rarity, mods };
+  const runes = rest.slice(0, ii >= 0 ? ii : rest.length).filter((l) => /^Rune:\s*\S/i.test(l)).map((l) => l.replace(/^Rune:\s*/i, ''));   // „Rune: Greater Iron Rune“
+  const sockets = (rest.find((l) => /^Sockets:/i.test(l)) || '').replace(/^Sockets:\s*/i, '').split(/\s+/).filter(Boolean).length;
+  if (runes.length) it.runes = runes;
+  if (sockets) it.sockets = sockets;
+  if (rarity === 'normal') it.name = '';
+  Object.assign(it, findArt(it));
+  return it;
+}
+
 /* ------------------------------------------------------------ Übernehmen */
-function addPlan({ plan, unknown }) {
+function addPlan({ plan, unknown, repaired }) {
   // gleicher Dateiname aus dem Spielordner → bestehenden Plan aktualisieren statt doppelt anlegen
   const old = plan.meta?.file && D.trees.find((t) => t.meta?.file === plan.meta.file);
   if (plan.atlasCode) { const a = ATLAS.fromCode(plan.atlasCode); (D.atlas ||= []).push(a); plan.atlas = a.id; }
@@ -195,7 +352,8 @@ function addPlan({ plan, unknown }) {
   else { BUILDS.tab = 'overview'; setView({ type: 'builds', id: plan.id }); }
   toast(L(`„${plan.name}“ ${old ? 'aktualisiert' : 'importiert'}: ${plan.nodes.length} Knoten${plan.skills ? `, ${plan.skills.length} Gems` : ''}.`,
     `“${plan.name}” ${old ? 'updated' : 'imported'}: ${plan.nodes.length} nodes${plan.skills ? `, ${plan.skills.length} gems` : ''}.`)
-    + (unknown ? L(` ${unknown} Knoten passen nicht zum aktuellen Baum (anderer Spielstand?).`, ` ${unknown} nodes don’t match the current tree (different game version?).`) : ''), { ms: 9000 });
+    + (unknown ? L(` ${unknown} Knoten passen nicht zum aktuellen Baum (anderer Spielstand?).`, ` ${unknown} nodes don’t match the current tree (different game version?).`) : '')
+    + (repaired ? L(` ${repaired} Knoten ergänzt, damit der Baum zusammenhängt (Baum hat sich seit dem Build geändert).`, ` ${repaired} nodes added to keep the tree connected (the tree changed since this build).`) : ''), { ms: 9000 });
 }
 
 async function importFile(file) {
@@ -211,7 +369,7 @@ async function importFile(file) {
 async function importFromGame(name) {
   await loadItems();
   try {
-    const r = await fetch('/api/builds/file?name=' + encodeURIComponent(name));
+    const r = await fetch('api/builds/file?name=' + encodeURIComponent(name));
     if (!r.ok) throw new Error((await r.json()).error);
     addPlan(buildToPlan(await r.json(), name));
   } catch (err) { toast(err.message || L('Import fehlgeschlagen', 'Import failed')); }
@@ -226,8 +384,10 @@ async function openImport() {
           <span><b>${L('Datei auswählen', 'Choose file')}</b><small>${L('oder hierher ziehen – z. B. „Download Build File“ von Mobalytics oder poe.ninja', 'or drop it here – e.g. “Download Build File” from Mobalytics or poe.ninja')}</small></span></button>
         <input type="file" id="bi-file" accept=".build,.json,application/json" hidden></div>
       <div class="field"><span>${L('Aus dem Spielordner', 'From the game folder')}</span><div id="bi-game" class="bi-list muted small">${L('Suche …', 'Searching …')}</div></div>
-      <label class="field"><span>${L('Plan-Code oder Inhalt einer Build-Datei', 'Plan code or build file content')}</span>
-        <textarea id="bi-code" placeholder="POE2C2:…" spellcheck="false"></textarea></label>
+      <label class="field"><span>${L('Code oder Link', 'Code or link')}</span>
+        <textarea id="bi-code" placeholder="POE2C2:… · Path of Building · pobb.in/… · poe.ninja/poe2/builds/…/character/…" spellcheck="false"></textarea>
+        <small>${L('Plan-Code aus dem Companion, Inhalt einer Build-Datei oder ein <b>Path-of-Building-Code</b> (PoE 2) bzw. Link von pobb.in/pastebin. <b>Eigener Charakter:</b> bei poe.ninja (Builds) den Charakter öffnen und den <b>Link der Seite</b> einfügen – dann lässt sich der Build später mit einem Klick (oder automatisch) aktualisieren.',
+          'Plan code from the Companion, build file content or a <b>Path of Building code</b> (PoE 2) or pobb.in/pastebin link. <b>Your own character:</b> open it on poe.ninja (Builds) and paste the <b>page link</b> – then the build can be refreshed later with one click (or automatically).')}</small></label>
     </div>
     <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
       <button class="btn btn-primary" id="bi-ok">${L('Code importieren', 'Import code')}</button></div>`);
@@ -244,7 +404,7 @@ async function openImport() {
     catch (err) { toast(err.message || L('Das ist kein gültiger Plan-Code.', 'That is not a valid plan code.')); }
   };
   try {
-    const j = await (await fetch('/api/builds')).json();
+    const j = await (await fetch('api/builds')).json();
     const box = $('#bi-game', m);
     if (!box) return;
     box.innerHTML = !j.game
@@ -257,10 +417,10 @@ async function openImport() {
   } catch { /* Server-Fehler: Liste bleibt leer */ }
 }
 
-async function openExport() {
-  const p = view.type === 'builds' && view.id ? D.trees.find((t) => t.id === view.id) : currentPlan();
+async function openExport(id) {
+  const p = (typeof id === 'string' && D.trees.find((t) => t.id === id)) || (view.type === 'builds' && view.id ? D.trees.find((t) => t.id === view.id) : currentPlan());
   let game = null;
-  try { game = await (await fetch('/api/builds')).json(); } catch { /* egal */ }
+  try { game = await (await fetch('api/builds')).json(); } catch { /* egal */ }
   const name = buildFileName(p);
   const m = openModal(`${modalHead(L('Build exportieren', 'Export build'))}
     <div class="modal-body">
@@ -279,7 +439,7 @@ async function openExport() {
     </div>
     <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">${L('Schließen', 'Close')}</button></div>`, { small: true });
   $('#be-game', m).onclick = async () => {
-    const r = await fetch('/api/builds/file?name=' + encodeURIComponent(name), {
+    const r = await fetch('api/builds/file?name=' + encodeURIComponent(name), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(planToBuild(p)),
     });
     const j = await r.json().catch(() => ({}));
@@ -299,7 +459,7 @@ async function openExport() {
   };
 }
 
-Object.assign(ACTIONS, { 'tree-import': openImport, 'tree-export': openExport });
+Object.assign(ACTIONS, { 'tree-import': openImport, 'tree-export': () => openExport() });
 
 // .build-Datei irgendwo auf die Skill-Tree-Seite ziehen → importieren
 window.addEventListener('drop', (ev) => {

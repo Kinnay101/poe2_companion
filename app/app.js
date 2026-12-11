@@ -37,10 +37,12 @@ const ICONS = {
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
   target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/>',
   share: '<path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M12 3v13M7 8l5-5 5 5"/>',
+  cloud: '<path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z"/>',
   skull: '<path d="M12 3a8 8 0 0 0-5 14.2V20h10v-2.8A8 8 0 0 0 12 3z"/><circle cx="9" cy="11" r="1.5"/><circle cx="15" cy="11" r="1.5"/><path d="M10 20v-2M14 20v-2"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   map: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/>',
   chat: '<path d="M4 5h16v11H8l-4 4z"/>',
+  dots: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
 };
 const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 
@@ -196,7 +198,7 @@ function matches(e, q) {
 let saveTimer = null, saving = false, pending = false;
 
 async function load() {
-  const r = await fetch('/api/data');
+  const r = await fetch('api/data');
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || L('Laden fehlgeschlagen', 'Loading failed'));
   const fresh = j.data == null;
@@ -218,7 +220,7 @@ async function flush(force = false) {
   saving = true; pending = false;
   const mine = clone(D);
   try {
-    const r = await fetch('/api/data', {
+    const r = await fetch('api/data', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: D, base: version, force }),
     });
@@ -236,6 +238,7 @@ async function flush(force = false) {
     if (!r.ok) throw new Error(j.error);
     version = j.version;
     setSaveState(pending ? 'saving' : 'ok');
+    CLOUD.afterSave();
   } catch (err) {
     setSaveState('error', err.message);
   } finally {
@@ -253,9 +256,10 @@ function setSaveState(state, msg) {
 
 async function syncCheck() {
   try {
-    const r = await fetch('/api/ping', { cache: 'no-store' });
+    const r = await fetch('api/ping', { cache: 'no-store' });
     const j = await r.json();
     $('#offline').hidden = true;
+    CLOUD.check();
     if (j.version !== version && !pending && !saving && !$('#modal-root').children.length) {
       await load();
       render();
@@ -353,6 +357,7 @@ function render() {
   renderSidebar();
   renderContent();
   navButtons();
+  if ($('#atlas-overlay')) window.ATLAS?.update();   // Atlas-Ebene eines Eintrags
 }
 
 /** Feste Texte aus index.html in der eingestellten Sprache */
@@ -366,8 +371,9 @@ function renderShell() {
   $('.menu-btn').title = L('Menü', 'Menu');
   $('[data-action="nav-back"]').title = L('Zurück (Alt+←)', 'Back (Alt+←)');
   $('[data-action="nav-fwd"]').title = L('Vorwärts (Alt+→)', 'Forward (Alt+→)');
-  $('#offline strong').textContent = L('Companion ist nicht mehr erreichbar', 'Companion is no longer reachable');
-  $('#offline p').textContent = L('Der Hintergrund-Server wurde beendet. Starte den Companion über die Verknüpfung neu.', 'The background server has stopped. Restart the companion from its shortcut.');
+  $('#offline strong').textContent = window.STATIC ? L('Keine Verbindung', 'No connection') : L('Companion ist nicht mehr erreichbar', 'Companion is no longer reachable');
+  $('#offline p').textContent = window.STATIC ? L('Das Konto ist gerade nicht erreichbar. Prüfe die Internetverbindung.', 'Your account cannot be reached right now. Check your internet connection.')
+    : L('Der Hintergrund-Server wurde beendet. Starte den Companion über die Verknüpfung neu.', 'The background server has stopped. Restart the companion from its shortcut.');
   $('#offline [data-action="retry"]').textContent = L('Erneut versuchen', 'Try again');
 }
 
@@ -389,7 +395,7 @@ function renderSidebar() {
     ${nav('pinned', L('Favoriten', 'Favourites'), 'star', pinned)}
     ${nav('todos', L('Aufgaben', 'Tasks'), 'todo', openTodos || '')}
     <div class="nav-label">${L('Werkzeuge', 'Tools')}</div>
-    ${nav('log', L('Spielprotokoll', 'Game log'), 'activity', PAGES.log?.badge?.() || '')}
+    ${window.STATIC ? '' : nav('log', L('Spielprotokoll', 'Game log'), 'activity', PAGES.log?.badge?.() || '')}
     ${nav('prices', L('Preise', 'Prices'), 'coins')}
     ${nav('builds', 'Builds', 'shield', D.trees.length || '')}
     ${nav('tree', 'Skill Tree', 'tree')}
@@ -585,7 +591,7 @@ function galleryHTML(e) {
   if (!n) return '';
   return `<div class="gallery g${Math.min(n, 4)}">${e.images.slice(0, 4).map((img, i) =>
     `<button class="gal-item" data-action="lightbox" data-id="${e.id}" data-i="${i}" title="${esc(img.name)}">
-      <img loading="lazy" src="/images/${esc(img.file)}" alt="" onerror="this.parentElement.classList.add('missing')">
+      <img loading="lazy" ${imgSrc(img.file)} alt="">
       ${i === 3 && n > 4 ? `<span class="more">+${n - 4}</span>` : ''}</button>`).join('')}</div>`;
 }
 
@@ -596,9 +602,9 @@ function openLightbox(entry, start) {
     const img = entry.images[i];
     root.innerHTML = `<div class="lightbox">
       <div class="lb-bar"><span class="lb-title">${esc(entry.title)}${entry.images.length > 1 ? ` · ${i + 1} / ${entry.images.length}` : ''}</span>
-        <a class="icon-btn" href="/images/${esc(img.file)}" target="_blank" title="${L('In Originalgröße öffnen', 'Open full size')}">${icon('external')}</a>
+        <a class="icon-btn" href="${esc(imgUrl(img.file))}" target="_blank" title="${L('In Originalgröße öffnen', 'Open full size')}">${icon('external')}</a>
         <button class="icon-btn" data-lb="close" title="${L('Schließen (Esc)', 'Close (Esc)')}">${icon('x')}</button></div>
-      <img class="lb-img" src="/images/${esc(img.file)}" alt="${esc(img.name)}">
+      <img class="lb-img" ${imgSrc(img.file)} alt=""${esc(img.name)}">
       ${entry.images.length > 1 ? `<button class="lb-nav prev" data-lb="prev" title="${L('Vorheriges (←)', 'Previous (←)')}">${icon('left')}</button>
         <button class="lb-nav next" data-lb="next" title="${L('Nächstes (→)', 'Next (→)')}">${icon('right')}</button>` : ''}</div>`;
   };
@@ -636,12 +642,42 @@ function cardHTML(e) {
       ${galleryHTML(e)}
       ${e.notes ? `<div class="notes">${md(e.notes)}</div>` : ''}
       ${e.links.length ? `<div class="links">${e.links.map(linkRowHTML).join('')}</div>` : ''}
+      ${atlasChipHTML(e)}
       <div class="card-meta">
         ${e.tags.map((t) => `<span class="tag ${t === 'Inhalt fehlt' ? 'warn' : ''}" data-action="tag" data-tag="${esc(t)}">#${esc(t)}</span>`).join('')}
         <span class="date">${fmtDate(e.created)}</span>
       </div>
     </div>
   </article>`;
+}
+
+/** Verknüpfter Atlas-Plan eines Eintrags (z. B. Farm-Strategie) als Knopf auf der Karte */
+function atlasChipHTML(e) {
+  const a = e.atlas && (D.atlas || []).find((x) => x.id === e.atlas);
+  if (!a) return '';
+  const master = a.master || Object.keys(a.masters || {})[0];
+  return `<button class="atlas-chip" data-action="entry-atlas" data-id="${e.id}" title="${L('Atlas-Baum ansehen', 'View atlas tree')}">${icon('tree')}
+    <span><b>${esc(a.name)}</b><small>${a.nodes.length} ${L('Punkte', 'points')}${master ? ` · ${L('Meister', 'Master')}: ${esc(master)}` : ''}</small></span></button>`;
+}
+
+/** Atlas-Plan eines Eintrags als große Ebene über der Seite (unter den Dialogen, damit Optionen/Meister-Auswahl darüber aufgehen) */
+function openEntryAtlas(e, edit = false) {
+  const a = e?.atlas && (D.atlas || []).find((x) => x.id === e.atlas);
+  if (!a || !window.ATLAS || view.type === 'atlas') return;
+  closeEntryAtlas();
+  const el = document.createElement('div');
+  el.className = 'atlas-overlay'; el.id = 'atlas-overlay';
+  el.innerHTML = `<div class="atlas-panel" role="dialog" aria-modal="true">
+    <div class="modal-head"><h2>${esc(e.title)}</h2><button class="icon-btn" data-action="entry-atlas-close" title="${L('Schließen', 'Close')}">${icon('x')}</button></div>
+    <div class="atlas-panel-body" id="ao-body"></div></div>`;
+  el.addEventListener('mousedown', (ev) => { if (ev.target === el) closeEntryAtlas(); });
+  document.body.appendChild(el);
+  window.ATLAS.mount($('#ao-body', el), a.id, { entry: e.id, edit });
+}
+function closeEntryAtlas() {
+  const el = $('#atlas-overlay');
+  if (!el) return;
+  window.ATLAS?.unmount(); el.remove(); render();
 }
 
 function tileHTML(e) {
@@ -651,7 +687,7 @@ function tileHTML(e) {
   const color = info ? info.color : c?.color || COLORS[0];
   const pic = !first && e.images[0];
   const glyph = info ? kindIcon(info.kind === 'web' ? { ...info, letter: e.title[0]?.toUpperCase() } : info)
-    : pic ? `<img src="/images/${esc(pic.file)}" alt="">` : icon('note');
+    : pic ? `<img ${imgSrc(pic.file)} alt="">` : icon('note');
   const sub = first ? (e.links.length > 1 ? `${e.links.length} Links` : info.domain || info.host)
     : pic ? `${e.images.length} ${e.images.length === 1 ? L('Bild', 'image') : L('Bilder', 'images')}` : (e.notes ? L('Notiz', 'Note') : '');
   return `<div class="tile" style="--c:${color}" data-action="${first ? 'open' : pic ? 'lightbox' : 'edit'}" data-i="0" data-url="${esc(first?.url || '')}" data-id="${e.id}" title="${esc(e.notes || first?.url || '')}">
@@ -730,7 +766,7 @@ async function autoLabel(url) {
   const info = linkInfo(url);
   if (info.kind === 'youtube') {
     try {
-      const r = await fetch('/api/oembed?url=' + encodeURIComponent(url));
+      const r = await fetch('api/oembed?url=' + encodeURIComponent(url));
       const j = await r.json();
       if (j.title) return j.title;
     } catch { /* offline */ }
@@ -766,7 +802,7 @@ async function prepareImage(file) {
 
 async function uploadImage(file) {
   const blob = await prepareImage(file);
-  const r = await fetch('/api/images', { method: 'POST', headers: { 'Content-Type': blob.type }, body: blob });
+  const r = await fetch('api/images', { method: 'POST', headers: { 'Content-Type': blob.type }, body: blob });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || L('Upload fehlgeschlagen', 'Upload failed'));
   return { file: j.file, name: (file.name || 'Bild').replace(/\.[a-z0-9]+$/i, '') };
@@ -806,6 +842,10 @@ function openEditor(entry, files = []) {
             <span><b>${L('Bild hinzufügen', 'Add image')}</b><small>${L('Auswählen, hierher ziehen oder mit Strg+V einfügen', 'Pick a file, drop it here or paste with Ctrl+V')}</small></span></button>
           <input type="file" id="f-file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
         </div></div>
+      <label class="field"><span>${L('Atlas-Baum', 'Atlas tree')} <small>(${L('z. B. für eine Farm-Strategie', 'e.g. for a farming strategy')})</small></span>
+        <select id="f-atlas" class="select"><option value="">${L('– keiner –', '– none –')}</option>
+          ${(D.atlas || []).map((a) => `<option value="${a.id}" ${a.id === e.atlas ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
+          <option value="__new">${L('+ Neuer Atlas-Plan', '+ New atlas plan')}</option></select></label>
       <label class="toggle"><input type="checkbox" id="f-pin" ${e.pinned ? 'checked' : ''}><span class="knob"></span>${L('Favorit (im Schnellzugriff anzeigen)', 'Favourite (show in Quick access)')}</label>
     </div>
     <div class="modal-foot">
@@ -865,7 +905,7 @@ function openEditor(entry, files = []) {
     grid.innerHTML = imgs.map((img, i) => img.pending
       ? '<div class="img-thumb loading"><span class="spinner"></span></div>'
       : `<div class="img-thumb" title="${esc(img.name)}">
-        <img src="/images/${esc(img.file)}" alt="">
+        <img ${imgSrc(img.file)} alt="">
         <button type="button" class="img-remove" data-action="img-remove" data-i="${i}" title="${L('Bild entfernen', 'Remove image')}">${icon('x')}</button></div>`).join('');
   }
   function addFiles(list) {
@@ -923,10 +963,17 @@ function openEditor(entry, files = []) {
       pinned: $('#f-pin', m).checked,
       updated: now(),
     };
+    let atlas = $('#f-atlas', m).value, fresh = false;
+    if (atlas === '__new') {   // neuer Atlas-Plan, benannt nach dem Eintrag
+      const a = { id: uid(), name: title, nodes: [], updated: now() };
+      (D.atlas ||= []).push(a); atlas = a.id; fresh = true;
+    }
+    if (atlas) out.atlas = atlas; else delete out.atlas;
     if (isNew) { out.id = uid(); out.created = now(); D.entries.push(out); }
-    else Object.assign(entryById(e.id), out);
+    else { const cur = entryById(e.id); Object.assign(cur, out); if (!atlas) delete cur.atlas; }
     closeModal(); render(); persist();
     toast(isNew ? L('Eintrag angelegt', 'Entry created') : L('Änderungen gespeichert', 'Changes saved'));
+    if (fresh) openEntryAtlas(entryById(out.id), true);   // gleich zum Skillen öffnen
   }
 
   if (isNew && entry?.links?.[0]?.url) fillFrom(linksBox.firstElementChild);
@@ -1008,15 +1055,16 @@ function openSettings() {
         <small id="s-league-hint">${L('Liste von poe.ninja (aktuelle Ligen zuerst). Fehlt eine neue Liga noch, „Andere …“ wählen und den Namen eintippen.', 'List from poe.ninja (current leagues first). If a new league is still missing, choose “Other …” and type its name.')}</small></label>
       <label class="toggle"><input type="checkbox" id="s-rewrite" ${s.rewriteTrade ? 'checked' : ''}><span class="knob"></span>
         ${L('Gespeicherte Trade-Suchen automatisch in der aktuellen Liga öffnen', 'Open saved trade searches in the current league')}</label>
-      ${SETTINGS_SECTIONS.map((sec) => sec.html(s)).join('')}
+      ${SETTINGS_SECTIONS.filter((sec) => !(window.STATIC && sec.pc)).map((sec) => sec.html(s)).join('')}
       <div class="field"><span>${L('Datensicherung', 'Backup')}</span>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-sm" data-action="export">${icon('download')}${L('Exportieren (JSON)', 'Export (JSON)')}</button>
           <button class="btn btn-sm" data-action="import">${icon('upload')}${L('Importieren …', 'Import …')}</button>
           <input type="file" id="s-file" accept=".json,application/json" hidden>
         </div>
-        <small>${L('Deine Daten liegen in dieser Datei (wird über OneDrive synchronisiert). Pro Tag wird automatisch eine Sicherung in <code>data/backups</code> abgelegt. Bilder liegen in <code>data/images</code> und sind nicht im Export enthalten.', 'Your data lives in this file (synced via OneDrive). A backup is saved to <code>data/backups</code> once a day. Images live in <code>data/images</code> and are not part of the export.')}</small>
-        <div class="path">${esc(dataFile)}</div></div>
+        ${window.STATIC ? `<small>${L('Deine Daten liegen in deinem Konto. Der Export speichert sie zusätzlich als Datei (ohne Bilder).', 'Your data is stored in your account. Export saves an extra copy as a file (without images).')}</small>`
+    : `<small>${L('Deine Daten liegen in dieser Datei (mit Konto zusätzlich im Konto, sonst über OneDrive synchronisiert). Pro Tag wird automatisch eine Sicherung in <code>data/backups</code> abgelegt. Bilder liegen in <code>data/images</code> und sind nicht im Export enthalten.', 'Your data lives in this file (with an account also in your account, otherwise synced via OneDrive). A backup is saved to <code>data/backups</code> once a day. Images live in <code>data/images</code> and are not part of the export.')}</small>
+        <div class="path">${esc(dataFile)}</div>`}</div>
       <div class="field"><span>${L('Über', 'About')}</span>
         <small>${L('PoE2 Companion ist ein privates Fan-Tool. Es steht in keiner Verbindung zu Grinding Gear Games und wird von Grinding Gear Games weder unterstützt noch genehmigt. Path of Exile und alle Spielinhalte gehören Grinding Gear Games.',
           'PoE2 Companion is a private fan tool. This product isn’t affiliated with or endorsed by Grinding Gear Games in any way. Path of Exile and all game content belong to Grinding Gear Games.')}</small></div>
@@ -1033,7 +1081,7 @@ function openSettings() {
       s.lang = $('#s-lang', m).value;
       s.league = $('#s-league-sel', m).value === '__other' ? $('#s-league', m).value.trim() : $('#s-league-sel', m).value;
       s.rewriteTrade = $('#s-rewrite', m).checked;
-      SETTINGS_SECTIONS.forEach((sec) => sec.save(m, s));
+      SETTINGS_SECTIONS.filter((sec) => !(window.STATIC && sec.pc)).forEach((sec) => sec.save(m, s));
       closeModal(); render(); persist(); toast(L('Einstellungen gespeichert', 'Settings saved'));
     } else if (a.dataset.action === 'export') {
       const blob = new Blob([JSON.stringify(D, null, 2)], { type: 'application/json' });
@@ -1048,7 +1096,7 @@ function openSettings() {
   const lsel = $('#s-league-sel', m), lin = $('#s-league', m);
   const otherShown = () => { lin.hidden = lsel.value !== '__other'; if (!lin.hidden) lin.focus(); };
   lsel.addEventListener('change', otherShown);
-  fetch('/api/market/leagues?all=1').then((r) => r.ok ? r.json() : null).then((j) => {
+  fetch('api/market/leagues?all=1').then((r) => r.ok ? r.json() : null).then((j) => {
     if (!j || !lsel.isConnected) return;
     const keep = lsel.value === '__other' ? '__other' : null;
     lsel.innerHTML = leagueOptions(s.league, j);
@@ -1071,9 +1119,60 @@ function openSettings() {
 function openUrl(url) { openExternal(effectiveUrl(url)); }
 
 /** Externe Links im Standardbrowser des PCs öffnen (das App-Fenster ist Edge im App-Modus); sonst wie gewohnt */
+/* Fenstergröße merken: der Server öffnet das App-Fenster beim nächsten Start wieder so (maximiert / Vollbild / Größe + Position) */
+(() => {
+  if (new URLSearchParams(location.search).has('win')) sessionStorage.setItem('poe2c.win', '1');
+  if (!sessionStorage.getItem('poe2c.win') || window.STATIC) return;   // normaler Browser-Tab: nichts merken
+  let t = null, last = '';
+  const send = () => {
+    const full = window.innerHeight >= screen.height - 1 && window.innerWidth >= screen.width - 1;
+    const max = !full && window.outerWidth >= screen.availWidth - 2 && window.outerHeight >= screen.availHeight - 2;
+    const d = { mode: full ? 'full' : max ? 'max' : 'normal', w: window.outerWidth, h: window.outerHeight, x: window.screenX, y: window.screenY };
+    const key = JSON.stringify(d);
+    if (key === last || !d.w || !d.h) return;
+    last = key;
+    fetch('api/window', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: key }).catch(() => {});
+  };
+  const later = () => { clearTimeout(t); t = setTimeout(send, 800); };
+  window.addEventListener('resize', later);
+  setInterval(send, 15000);   // Verschieben löst kein Ereignis aus
+  later();
+})();
+
+/** Zwei-Finger-Zoom auf einer Baum-Zeichenfläche (Passiv/Atlas). Solange zwei Finger liegen, bekommen die normalen
+    Zeiger-Ereignisse nichts mit (kein Verschieben/Skillen); reset() bricht ein angefangenes Ziehen ab. */
+function pinchZoom(canvas, zoomAt, reset) {
+  const pts = new Map(), cap = { capture: true };
+  let last = 0, pinched = false;
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType !== 'touch') return;
+    pts.set(ev.pointerId, ev);
+    if (pts.size >= 2) { pinched = true; last = 0; reset(); ev.stopImmediatePropagation(); }
+  }, cap);
+  canvas.addEventListener('pointermove', (ev) => {
+    if (!pts.has(ev.pointerId)) return;
+    pts.set(ev.pointerId, ev);
+    if (pts.size < 2) { if (pinched) ev.stopImmediatePropagation(); return; }
+    ev.stopImmediatePropagation();
+    const [a, b] = [...pts.values()], r = canvas.getBoundingClientRect();
+    const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (last && d) zoomAt(d / last, (a.clientX + b.clientX) / 2 - r.left, (a.clientY + b.clientY) / 2 - r.top);
+    last = d;
+  }, cap);
+  const end = (ev) => {
+    if (!pts.delete(ev.pointerId)) return;
+    if (pinched) ev.stopImmediatePropagation();
+    if (!pts.size) pinched = false;
+    last = 0;
+  };
+  canvas.addEventListener('pointerup', end, cap);
+  canvas.addEventListener('pointercancel', end, cap);
+}
+
 async function openExternal(url) {
+  if (window.STATIC) { window.open(url, '_blank', 'noopener'); return; }
   try {
-    const r = await fetch('/api/open', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+    const r = await fetch('api/open', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
     if (r.ok) return;
   } catch { /* Server nicht erreichbar */ }
   window.open(url, '_blank', 'noopener');
@@ -1108,6 +1207,14 @@ const ACTIONS = {
   nav: (a) => { query = ''; $('#search').value = ''; setView(a.dataset.id ? { type: a.dataset.type, id: a.dataset.id } : { type: a.dataset.type }); },
   'new-entry': () => openEditor(),
   edit: (a) => openEditor(entryById(a.dataset.id)),
+  'entry-atlas': (a) => openEntryAtlas(entryById(a.dataset.id)),
+  'entry-atlas-close': () => closeEntryAtlas(),
+  'entry-atlas-unlink': (a) => {
+    const e = entryById(a.dataset.entry);
+    if (!e) return;
+    closeEntryAtlas();
+    undoable(L('Atlas-Baum vom Eintrag gelöst – der Plan bleibt im Atlas-Baum.', 'Atlas tree unlinked – the plan stays in the atlas tree.'), () => { delete entryById(e.id).atlas; });
+  },
   open: (a) => openUrl(a.dataset.url),
   copy: (a) => copy(effectiveUrl(a.dataset.url)),
   pin: (a) => { const e = entryById(a.dataset.id); e.pinned = !e.pinned; render(); persist(); },
@@ -1212,6 +1319,7 @@ document.addEventListener('keydown', (ev) => {
     else $('#modal-root')._onKey?.(ev);
     return;
   }
+  if (ev.key === 'Escape' && $('#atlas-overlay')) { closeEntryAtlas(); return; }
   if ((ev.ctrlKey && ev.key.toLowerCase() === 'k') || (!typing && ev.key === '/')) {
     ev.preventDefault(); $('#search').focus(); $('#search').select();
   } else if (ev.key === 'Escape' && ev.target.id === 'search') {
@@ -1244,7 +1352,7 @@ window.addEventListener('drop', (ev) => {
 // Speichern beim Schließen, Abgleich bei Rückkehr ins Fenster
 window.addEventListener('pagehide', () => {
   if (!pending) return;
-  fetch('/api/data', { method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: D, base: version }) });
+  fetch('api/data', { method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: D, base: version }) });
 });
 window.addEventListener('focus', syncCheck);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncCheck(); });

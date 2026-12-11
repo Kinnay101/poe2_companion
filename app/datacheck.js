@@ -21,7 +21,7 @@
   const ver = (v) => String(v || '').split('.').slice(0, 3).join('.');
 
   async function run() {
-    const [r] = await Promise.all([fetch('/api/datacheck').then((x) => x.json()), loadItems()]);
+    const [r] = await Promise.all([fetch('api/datacheck').then((x) => x.json()), loadItems()]);
     const src = [], todo = [], info = [];
     const row = (state, name, text) => src.push({ state, name, text });
     const old = (sec, days) => !sec || Date.now() / 1000 - sec > days * DAY;
@@ -110,6 +110,7 @@
   };
 
   SETTINGS_SECTIONS.push({
+    pc: true,
     html: () => `<div class="field"><span>${L('Datencheck', 'Data check')}</span>
       <div><button class="btn btn-sm" data-action="datacheck-run">${L('Datenquellen prüfen', 'Check data sources')}</button></div>
       <small>${L('Zeigt, wie aktuell Skill Tree, Items, Atlas, Crafting-Mods und Preise sind – und was nach einem Patch neu ist und in der App noch fehlt (neue Item-Klassen, Mod-Pools, Atlas-Bereiche).',

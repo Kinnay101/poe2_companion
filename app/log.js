@@ -21,8 +21,9 @@ function ago(t) {
 }
 
 async function pollLog() {
+  if (window.STATIC) return;   // Handy/Web: kein Spielprotokoll
   try {
-    const r = await fetch('/api/log?since=' + LOG.lastId);
+    const r = await fetch('api/log?since=' + LOG.lastId);
     const j = await r.json();
     const reset = j.lastId < LOG.lastId;   // Server hat neu eingelesen
     if (reset) { LOG.events = []; LOG.lastId = 0; return pollLog(); }
@@ -231,6 +232,7 @@ Object.assign(ACTIONS, {
 });
 
 HOME_WIDGETS.push(() => {
+  if (window.STATIC) return '';
   const s = LOG.state;
   if (!LOG.status?.found || !s?.lastLine || Date.now() - parseT(s.lastLine) > 6 * 3600 * 1000) return '';
   const open = LOG.events.filter((e) => e.type === 'whisper' && e.dir === 'in' && e.trade && !dismissed.has(tradeKey(e)) && Date.now() - parseT(e.t) < 3600000).length;
@@ -243,6 +245,7 @@ HOME_WIDGETS.push(() => {
 });
 
 SETTINGS_SECTIONS.push({
+  pc: true,
   html: (s) => {
     const host = LOG.status?.host || '';
     const auto = LOG.status?.autodetected ? LOG.status.path : '';
@@ -260,6 +263,6 @@ SETTINGS_SECTIONS.push({
     s.logPaths ||= {};
     if ((s.logPaths[host] || '') === v) return;
     if (v) s.logPaths[host] = v; else delete s.logPaths[host];
-    setTimeout(() => fetch('/api/log/reload', { method: 'POST' }).then(() => { LOG.events = []; LOG.lastId = 0; LOG.loaded = false; }), 1500);
+    setTimeout(() => fetch('api/log/reload', { method: 'POST' }).then(() => { LOG.events = []; LOG.lastId = 0; LOG.loaded = false; }), 1500);
   },
 });

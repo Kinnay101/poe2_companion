@@ -2,9 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>PoE2 Companion</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="theme-color" content="#0c0e12">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -33,7 +38,10 @@
       <button class="btn" data-action="retry">Try again</button>
     </div>
   </div>
+  <script src="static.js"></script>
   <script src="app.js"></script>
+  <script src="qr.js"></script>
+  <script src="cloud.js"></script>
   <script src="log.js"></script>
   <script src="market.js"></script>
   <script src="tree.js"></script>

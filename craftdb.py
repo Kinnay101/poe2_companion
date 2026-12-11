@@ -17,19 +17,21 @@ from pathlib import Path
 URL = "https://poe2db.tw/us/{page}"
 HEADERS = {"User-Agent": "PoE2-Companion/1.0 (private tool)"}
 TTL = 24 * 3600
-VERSION = 4
-# Mod-Pools, die nur mit einer gesockelten Spezial-Rune rollen (Katla's Gloom / Kolr's Hunt).
+VERSION = 6
+# Mod-Pools, die nur mit einer gesockelten Spezial-Rune rollen (poe2db: „Can roll … modifiers“): Katla's Gloom (decay),
+# Kolr's Hunt (marksman), Medved's Tending (soul), Thrud's Might (destruction), Uhtred's Sidereus (chronomancy), Vorana's Carnage (berserking).
 # poe2db hat dafür keine Gewichtung (überall 1) → Annahme 1000 pro Stufe (wie craftofexile).
-RUNE_POOLS = ("decay", "marksman")
+RUNE_POOLS = ("decay", "marksman", "soul", "destruction", "chronomancy", "berserking")
 RUNE_WEIGHT = 1000
 # Desecrated (nur per Desecrate/Knochen, poe2db: keine Gewichtung → Annahme 1000 pro Stufe) und
 # Corrupted (Vaal-Verzauberungen; im Spiel alle gleich wahrscheinlich, Feld 1 = 5 „Verzauberung“).
-SPECIAL_POOLS = {"desecrated": 1000, "corrupted": 100}
+# corruption_upgrade = verbesserte Verzauberungen (nur per Orb of Sacrifice, Feld 1 = 6, Gewicht 0 = rollt nie zufällig),
+# breach_otherworldly = Otherworldly-Mods (nur per Altered Collarbone beim Aufdecken, Gewichtung fehlt → 1000).
+SPECIAL_POOLS = {"desecrated": 1000, "corrupted": 100, "corruption_upgrade": 0, "breach_otherworldly": 1000}
 # Für den Datencheck: Mod-Pools auf den poe2db-Seiten. USED = eingebaut, KNOWN = bekannt (Stand 0.5.5), aber nicht benutzt.
 # Taucht nach einem Patch ein anderer Pool mit Inhalt auf, meldet der Datencheck ihn als neu.
 USED_POOLS = {"normal", "essence", "perfect_essence", *RUNE_POOLS, *SPECIAL_POOLS}
-KNOWN_POOLS = {"corruption_upgrade", "socketable", "bonded", "breach_otherworldly",
-               "breach_minion", "breach_caster", "destruction", "soul", "liquid"}
+KNOWN_POOLS = {"socketable", "bonded", "breach_minion", "breach_caster", "liquid"}
 META_KEYS = {"baseitem", "config", "gen", "opt", "ids"}
 INDEX_URL = "https://poe2db.tw/us/Modifiers"
 INDEX_LINK = re.compile(r'href="/us/([A-Za-z0-9_\-]+)#ModifiersCalc"')
@@ -94,18 +96,22 @@ def parse_page(body: str) -> dict:
             gen = _int(m.get("ModGenerationTypeID"))
             if pool == "corrupted":
                 gen = 5
+            elif pool == "corruption_upgrade":
+                gen = 6
             elif gen not in (1, 2):
                 continue
             tags = [_tag(t) for t in m.get("mod_no") or []]
             w = _int(m.get("DropChance"))
-            mods.append([gen, _int(m.get("Level")), w if w > 1 else default, "|".join(m.get("ModFamilyList") or []),
+            mods.append([gen, _int(m.get("Level")), w if w > 1 and default else default, "|".join(m.get("ModFamilyList") or []),
                          _text(m.get("str")).replace("\n", " / "), _text(m.get("Name")), tags, pool])
     essences = []
-    for m in (data.get("essence") or []) + (data.get("perfect_essence") or []):
-        gen = _int(m.get("ModGenerationTypeID"))
-        if gen in (1, 2):
-            essences.append([gen, _int(m.get("Level")), "|".join(m.get("ModFamilyList") or []),
-                             _text(m.get("str")).replace("\n", " / "), _text(m.get("Name"))])
+    # 6. Feld: 1 = „entfernt zufälligen Mod, fügt garantierten hinzu“ (poe2db-Liste perfect_essence: Perfect, Corrupted Essences, Alloys)
+    for p, lst in ((0, data.get("essence") or []), (1, data.get("perfect_essence") or [])):
+        for m in lst:
+            gen = _int(m.get("ModGenerationTypeID"))
+            if gen in (1, 2):
+                essences.append([gen, _int(m.get("Level")), "|".join(m.get("ModFamilyList") or []),
+                                 _text(m.get("str")).replace("\n", " / "), _text(m.get("Name")), p])
     opt = data.get("opt") or {}
     pools = {k: len(v) for k, v in data.items() if k not in META_KEYS and isinstance(v, list) and v}
     return {"cls": opt.get("ItemClassesCode") or "", "mods": mods, "essences": essences, "pools": pools}

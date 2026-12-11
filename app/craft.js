@@ -4,14 +4,16 @@
    Gewichtungen sind Schätzungen der Community – die Spieldateien von PoE2 enthalten keine. */
 (() => {
   const C = { page: null, cat: null, base: null, choose: false, mode: 'calc', data: null, error: null, loading: false, groups: [], tiers: [],
-    ilvl: 82, cap: 3, rarity: 'normal', mods: [], des: null, corrupt: false, targets: {}, open: new Set(), q: '', all: false, prices: null, rune: '', plan: null,
+    ilvl: 82, cap: 3, rarity: 'normal', mods: [], des: null, corrupt: false, targets: {}, open: new Set(), q: '', all: false, prices: null, rune: '', frac: null, catal: '', plan: null,
     sim: { steps: [], runs: 1000, baseCost: 0 }, simRes: null, simRun: null };
   const STORE = 'poe2c-craft';
   // Höchstzahl Präfixe/Suffixe: selten 3/3, Juwelen nur 2/2 (C.cap, gesetzt in prepare). „any“ = Vaal auf Juwel ignoriert die Grenze.
   const MAX = { normal: [0, 0], magic: [1, 1], get rare() { return [C.cap, C.cap]; }, any: [3, 3] };
   const RAR = { normal: ['Normal', 'Normal'], magic: ['Magisch', 'Magic'], rare: ['Selten', 'Rare'] };
   // Spezial-Runen: solange sie gesockelt sind, rollen zusätzliche Mod-Pools (poe2db: decay/marksman)
-  const RUNES = { decay: { name: "Katla's Gloom", pool: 'Decay' }, marksman: { name: "Kolr's Hunt", pool: 'Marksman' } };
+  const RUNES = { decay: { name: "Katla's Gloom", pool: 'Decay' }, marksman: { name: "Kolr's Hunt", pool: 'Marksman' },
+    soul: { name: "Medved's Tending", pool: 'Soul' }, destruction: { name: "Thrud's Might", pool: 'Destruction' },
+    chronomancy: { name: "Uhtred's Sidereus", pool: 'Chronomancy' }, berserking: { name: "Vorana's Carnage", pool: 'Berserking' } };
   // Desecrated (Knochen → am Well of Souls aufdecken, 1 von 3 Optionen) und Corrupted (Vaal Orb → Verzauberung):
   // eigene Mod-Pools, rollen nie zufällig. Verzauberungen haben in den Daten Feld 1 = 5.
   const LORDS = { ulaman: 'Omen of the Sovereign', amanamu: 'Omen of the Liege', kurgal: 'Omen of the Blackblooded' };
@@ -25,7 +27,18 @@
     return c === 'jewellery' ? 'Collarbone' : c === 'jewel' ? 'Cranium' : null;
   };
   const lordsHere = () => (['Jawbone', 'Collarbone'].includes(boneKind()) ? Object.keys(LORDS).filter((l) => C.tiers.some((t) => t.pool === 'desecrated' && t.tags.includes(l))) : []);
-  const sideTag = (t) => (t.gen === 1 ? 'P' : t.gen === 2 ? 'S' : 'V');
+  const sideTag = (t) => (t.gen === 1 ? 'P' : t.gen === 2 ? 'S' : t.gen === 6 ? 'V+' : 'V');
+  // Orb of Sacrifice (Atziri): verbessert die Vaal-Verzauberung eines seltenen, corrupted Items und entfernt einen zufälligen Mod – je Item-Art eine Sorte
+  const SACRIFICE = { Jawbone: "Yaomac's Orb of Sacrifice", Rib: "Kopec's Orb of Sacrifice", Collarbone: "Kamasa's Orb of Sacrifice", Cranium: "Yugul's Orb of Sacrifice" };
+  // Katalysatoren (Ring/Amulett, „Refined“ für Juwelen): Omen of Catalysing Exaltation verbraucht die Qualität und macht Mods mit passendem Tag
+  // wahrscheinlicher. Annahme: 20 % Qualität = Gewicht × 5 (poe2wiki), Qualität wird dabei verbraucht.
+  const CATALYSTS = { life: ['Flesh', ['life']], mana: ['Neural', ['mana']], defences: ['Carapace', ['armour', 'evasion', 'energy shield', 'defences']],
+    physical: ["Uul-Netol's", ['physical']], fire: ["Xoph's", ['fire']], cold: ["Tul's", ['cold']], lightning: ["Esh's", ['lightning']], chaos: ["Chayula's", ['chaos']],
+    attack: ['Reaver', ['attack']], caster: ['Sibilant', ['caster']], speed: ['Skittering', ['speed']], attribute: ['Adaptive', ['attribute']], minion: ['Necrotic', ['minion']] };
+  const CAT_MULT = 5;
+  const catHere = () => ['Rings', 'Amulets'].includes(C.page) || findCat(C.page)?.id === 'jewel';
+  const catHit = (g) => !!C.catal && CATALYSTS[C.catal]?.[1].some((x) => g.tags.some((t) => t.toLowerCase() === x));
+  const catName = () => (C.catal ? `${findCat(C.page)?.id === 'jewel' ? 'Refined ' : ''}${CATALYSTS[C.catal][0]} Catalyst` : '');
 
   /* ---------------------------------------------------------- Auswahl: Gruppe → Klasse → Grundtyp
      Grundtypen aus der Item-Liste (RePoE): [Name, Klasse, Bild, B, H, Attribut, Drop-Level, Werte, Level].
@@ -70,13 +83,13 @@
     try { Object.assign(C, JSON.parse(localStorage.getItem(STORE) || '{}')); } catch { /* egal */ }
   }
   function save() {
-    localStorage.setItem(STORE, JSON.stringify({ page: C.page, cat: C.cat, base: C.base, mode: C.mode, flowId: C.flowId, ilvl: C.ilvl, rarity: C.rarity, mods: C.mods, des: C.des, corrupt: C.corrupt, targets: C.targets, sim: C.sim, rune: C.rune }));
+    localStorage.setItem(STORE, JSON.stringify({ page: C.page, cat: C.cat, base: C.base, mode: C.mode, flowId: C.flowId, ilvl: C.ilvl, rarity: C.rarity, mods: C.mods, des: C.des, frac: C.frac, catal: C.catal, corrupt: C.corrupt, targets: C.targets, sim: C.sim, rune: C.rune }));
   }
 
   async function loadPage(page) {
     C.page = page; C.data = null; C.error = null; C.loading = true; render();
     try {
-      const r = await fetch('/api/craft?page=' + encodeURIComponent(page));
+      const r = await fetch('api/craft?page=' + encodeURIComponent(page));
       const j = await r.json();
       if (!r.ok) throw new Error(j.error);
       if (C.page !== page) return;
@@ -98,7 +111,7 @@
       return t;
     });
     // Essenzen: garantierter Mod – gleiche Stufe wie ein normaler Mod oder eigener (nur per Essenz)
-    C.essences = (j.essences || []).map(([gen, lvl, fam, text, name]) => {
+    C.essences = (j.essences || []).map(([gen, lvl, fam, text, name, pf]) => {
       let t = C.tiers.find((x) => x.gen === gen && x.text === text);
       if (!t) {
         const key = `${gen}|${fam}|${template(text)}`;
@@ -107,7 +120,8 @@
         if (!byKey.has(key)) byKey.set(key, { key, gen, fam: t.fam, tiers: [], tags: [] });
         byKey.get(key).tiers.push(t);
       }
-      return { name, tier: t, perfect: /^Perfect/.test(name) };
+      // perfect = entfernt einen zufälligen Mod und fügt den garantierten hinzu (Perfect, Corrupted Essences, Alloys)
+      return { name, tier: t, perfect: pf != null ? !!pf : /^Perfect/.test(name) };
     });
     C.groups = [...byKey.values()];
     for (const g of C.groups) {
@@ -122,9 +136,17 @@
     C.mods = C.pendingMods ? fromPairs(C.pendingMods) : C.mods.filter((i) => C.tiers[i]);
     if (C.pendingDes !== undefined) C.des = C.pendingDes ? fromPairs([C.pendingDes])[0] ?? null : null;
     if (C.des != null && !C.mods.includes(C.des)) C.des = null;
+    if (C.pendingFrac !== undefined) C.frac = C.pendingFrac ? fromPairs([C.pendingFrac])[0] ?? null : null;
+    if (C.frac != null && !C.mods.includes(C.frac)) C.frac = null;
+    C.pendingFrac = undefined;
     if (C.mods.some((i) => C.tiers[i].gen > 2)) C.corrupt = true;
     C.pendingMods = null; C.pendingDes = undefined;
     C.hasVaal = C.groups.some((g) => g.pool === 'corrupted');
+    // Vaal-Verzauberung → verbesserte Version (Orb of Sacrifice): Code „CorruptionX“ ↔ „CorruptionUpgradeX“
+    const upBy = new Map(C.tiers.filter((t) => t.gen === 6).map((t) => [t.name, t]));
+    C.up = new Map(C.tiers.filter((t) => t.gen === 5 && upBy.has(t.name.replace(/^Corruption/, 'CorruptionUpgrade'))).map((t) => [t.i, upBy.get(t.name.replace(/^Corruption/, 'CorruptionUpgrade')).i]));
+    if (C.catal && !catHere()) C.catal = '';
+    C.hasSac = !!SACRIFICE[boneKind()] && C.up.size > 0;
     C.cap = findCat(C.page)?.id === 'jewel' ? 2 : 3;
     for (const k of Object.keys(C.targets)) if (!byKey.has(k)) delete C.targets[k];
   }
@@ -138,27 +160,31 @@
   const hits = (mods) => new Set(mods.filter((i) => C.targets[T(i).key] && T(i).tier <= C.targets[T(i).key]).map((i) => T(i).key));
 
   /** Mögliche Mods für „einen zufälligen Mod hinzufügen“ */
-  function pool(mods, rarity, { minLvl = 0, side = 0 } = {}) {
-    const used = sides(mods), max = MAX[rarity];
-    const list = [];
+  /** Tags der vorhandenen Mods (Omen of Homogenising: neuer Mod hat einen davon) */
+  const modTags = (mods) => new Set(mods.filter(isEx).flatMap((i) => T(i).group.tags));
+  function pool(mods, rarity, { minLvl = 0, side = 0, homog = false, cat = false } = {}) {
+    const used = sides(mods), max = MAX[rarity], tags = homog && modTags(mods);
+    const list = [], ws = [];
     let total = 0;
     for (const t of C.tiers) {
       if (!t.w || t.lvl > C.ilvl || t.lvl < minLvl || !live(t)) continue;
       if (side && t.gen !== side) continue;
+      if (tags && !t.group.tags.some((x) => tags.has(x))) continue;
       if (used[t.gen - 1] >= max[t.gen - 1]) continue;
       if (clash(mods, t)) continue;
-      list.push(t); total += t.w;
+      const w = t.w * (cat && catHit(t.group) ? CAT_MULT : 1);
+      list.push(t); ws.push(w); total += w;
     }
-    return { list, total };
+    return { list, ws, total };
   }
 
   /** Verteilung nach einem zufälligen neuen Mod: [{p, mods}] */
   function addOne(dist, rarity, opts) {
     const out = [];
     for (const o of dist) {
-      const { list, total } = pool(o.mods, rarity, opts);
+      const { list, ws, total } = pool(o.mods, rarity, opts);
       if (!total) { out.push({ ...o, fail: true }); continue; }
-      for (const t of list) out.push({ p: o.p * t.w / total, mods: [...o.mods, t.i] });
+      list.forEach((t, k) => out.push({ p: o.p * ws[k] / total, mods: [...o.mods, t.i] }));
     }
     return out;
   }
@@ -166,7 +192,7 @@
   function removeOne(dist, { side = 0, lowest = false } = {}) {
     const out = [];
     for (const o of dist) {
-      let cand = o.mods.filter((i) => isEx(i) && (!side || T(i).gen === side));
+      let cand = o.mods.filter((i) => isEx(i) && i !== C.frac && (!side || T(i).gen === side));   // fractured bleibt
       if (lowest && cand.length) { const lo = Math.min(...cand.map((i) => T(i).lvl)); cand = cand.filter((i) => T(i).lvl === lo); }
       if (!cand.length) { out.push({ ...o, fail: true }); continue; }
       for (const i of cand) out.push({ p: o.p / cand.length, mods: o.mods.filter((x) => x !== i) });
@@ -222,12 +248,22 @@
 
   const TIERS3 = [['', 0], ['Greater ', 1], ['Perfect ', 2]];
   /** Alle sinnvollen nächsten Schritte für den aktuellen Zustand */
-  const calcState = () => ({ r: C.rarity, mods: [...C.mods], d: C.des ?? undefined, c: !!C.corrupt });
+  const calcState = () => ({ r: C.rarity, mods: [...C.mods], d: C.des ?? undefined, f: C.frac ?? undefined, c: !!C.corrupt, q: !!C.catal });
   function actions() {
-    if (C.corrupt) return [];
     const mods = C.mods, n = mods.length, [p, s] = sides(mods), list = [];
     const start = [{ p: 1, mods }];
     const add = (name, cost, dist, note) => list.push({ name, cost, note, ...evaluate(dist) });
+    // Aktionen mit Zufallsanteil, den der Rechner nicht exakt rechnet: Verteilung per Stichprobe aus dem Simulator
+    const sampled = (re) => {
+      const st = calcState();
+      for (const a of simActs()) {
+        if (!re.test(a.id)) continue;
+        const runs = a.id === 'annl' ? 1 : /^vaal/.test(a.id) ? 4000 : 1200, dist = [];
+        for (let k = 0; k < runs; k++) { const r = a.run(st); if (!r) break; dist.push({ p: 1 / runs, mods: r.mods }); }
+        if (dist.length === runs) add(a.name, a.cost, dist, a.note || '');
+      }
+    };
+    if (C.corrupt) { sampled(/^sac/); return list; }   // corrupted: nur noch Orb of Sacrifice
     if (C.rarity === 'normal') {
       for (const [pre, k] of TIERS3) {
         const minLvl = [0, 44, 70][k];
@@ -248,6 +284,7 @@
         if (!k) {
           add('Regal Orb + Omen of Sinistral Coronation', ['Regal Orb', 'Omen of Sinistral Coronation'], addOne(start, 'rare', { side: 1 }), L('nur Präfix', 'prefix only'));
           add('Regal Orb + Omen of Dextral Coronation', ['Regal Orb', 'Omen of Dextral Coronation'], addOne(start, 'rare', { side: 2 }), L('nur Suffix', 'suffix only'));
+          if (n) add('Regal Orb + Omen of Homogenising Coronation', ['Regal Orb', 'Omen of Homogenising Coronation'], addOne(start, 'rare', { homog: true }), L('Mod mit gleichem Tag wie ein vorhandener', 'mod sharing a tag with an existing one'));
         }
       }
       for (const e of C.essences.filter((x) => !x.perfect)) {
@@ -262,6 +299,8 @@
         add(`${pre}Exalted Orb`, [`${pre}Exalted Orb`], addOne(start, 'rare', { minLvl }), lv);
         if (p < C.cap) add(`${pre}Exalted Orb + Omen of Sinistral Exaltation`, [`${pre}Exalted Orb`, 'Omen of Sinistral Exaltation'], addOne(start, 'rare', { minLvl, side: 1 }), [L('nur Präfix', 'prefix only'), lv].filter(Boolean).join(', '));
         if (s < C.cap) add(`${pre}Exalted Orb + Omen of Dextral Exaltation`, [`${pre}Exalted Orb`, 'Omen of Dextral Exaltation'], addOne(start, 'rare', { minLvl, side: 2 }), [L('nur Suffix', 'suffix only'), lv].filter(Boolean).join(', '));
+        if (n && !k) add('Exalted Orb + Omen of Homogenising Exaltation', ['Exalted Orb', 'Omen of Homogenising Exaltation'], addOne(start, 'rare', { homog: true }), L('Mod mit gleichem Tag wie ein vorhandener', 'mod sharing a tag with an existing one'));
+        if (!k && C.catal) add('Exalted Orb + Omen of Catalysing Exaltation', ['Exalted Orb', 'Omen of Catalysing Exaltation'], addOne(start, 'rare', { cat: true }), L(`${CATALYSTS[C.catal][0]}-Mods × ${CAT_MULT} (20 % Qualität, wird verbraucht)`, `${CATALYSTS[C.catal][0]} mods × ${CAT_MULT} (20% quality, consumed)`));
         if (n < 2 * C.cap - 1) add(`${pre}Exalted Orb + Omen of Greater Exaltation`, [`${pre}Exalted Orb`, 'Omen of Greater Exaltation'], addOne(addOne(start, 'rare', { minLvl }), 'rare', { minLvl }), [L('2 Mods', '2 mods'), lv].filter(Boolean).join(', '));
       }
       if (n) {
@@ -273,27 +312,33 @@
           if (s) add(`${pre}Chaos Orb + Omen of Dextral Erasure`, [`${pre}Chaos Orb`, 'Omen of Dextral Erasure'], addOne(removeOne(start, { side: 2 }), 'rare', { minLvl }), [L('entfernt Suffix', 'removes a suffix'), lv].filter(Boolean).join(', '));
         }
         add('Orb of Annulment', ['Orb of Annulment'], removeOne(start), L('entfernt zufälligen Mod', 'removes a random mod'));
+        if (n >= 2) add('Orb of Annulment + Omen of Greater Annulment', ['Orb of Annulment', 'Omen of Greater Annulment'], removeOne(removeOne(start)), L('entfernt 2 zufällige Mods', 'removes 2 random mods'));
+        const ex = mods.filter(isEx);
+        if (C.frac == null && ex.length >= 4) {   // Fracturing: ein zufälliger Mod wird fest (Chaos/Annulment/Essenz entfernen ihn nicht mehr)
+          const got = hits(mods), good = ex.filter((i) => got.has(T(i).key)).length;
+          list.push({ name: 'Fracturing Orb', cost: ['Fracturing Orb'], note: L('macht einen zufälligen Mod fest – ab 4 Mods', 'locks a random mod – needs 4 mods'), gain: 0, loss: 0, done: 0, block: 0, fail: 0, lock: good / ex.length });
+        }
         if (p) add('Orb of Annulment + Omen of Sinistral Annulment', ['Orb of Annulment', 'Omen of Sinistral Annulment'], removeOne(start, { side: 1 }), L('entfernt Präfix', 'removes a prefix'));
         if (s) add('Orb of Annulment + Omen of Dextral Annulment', ['Orb of Annulment', 'Omen of Dextral Annulment'], removeOne(start, { side: 2 }), L('entfernt Suffix', 'removes a suffix'));
       }
       for (const e of C.essences.filter((x) => x.perfect)) {
         const t = e.tier;
         if (!C.targets[t.key] || t.lvl > C.ilvl || !n) continue;
-        const dist = removeOne(start).map((o) => (clash(o.mods, t) || sides(o.mods)[t.gen - 1] >= C.cap ? { ...o, fail: true } : { p: o.p, mods: [...o.mods, t.i] }));
-        add(e.name, [e.name], dist, L('entfernt zufälligen Mod, fügt garantierten hinzu', 'removes a random mod, adds a guaranteed one'));
+        for (const [side, om, note] of [[0, '', L('entfernt zufälligen Mod, fügt garantierten hinzu', 'removes a random mod, adds a guaranteed one')],
+          [1, 'Omen of Sinistral Crystallisation', L('entfernt einen Präfix, fügt garantierten hinzu', 'removes a prefix, adds a guaranteed one')],
+          [2, 'Omen of Dextral Crystallisation', L('entfernt einen Suffix, fügt garantierten hinzu', 'removes a suffix, adds a guaranteed one')]]) {
+          if (side && !sides(mods)[side - 1]) continue;
+          const dist = removeOne(start, { side }).map((o) => (o.fail || clash(o.mods, t) || sides(o.mods)[t.gen - 1] >= C.cap ? { ...o, fail: true } : { p: o.p, mods: [...o.mods, t.i] }));
+          add(om ? `${e.name} + ${om}` : e.name, om ? [e.name, om] : [e.name], dist, note);
+        }
       }
     }
-    // Desecrate (Knochen + Aufdecken) und Vaal Orb: Verteilung per Stichprobe aus dem Simulator
-    const st = calcState();
-    for (const a of simActs()) {
-      if (!/^(des|vaal|annl)/.test(a.id)) continue;
-      const runs = a.id === 'annl' ? 1 : a.id === 'vaal' ? 4000 : 1200, dist = [];
-      for (let k = 0; k < runs; k++) { const r = a.run(st); if (!r) break; dist.push({ p: 1 / runs, mods: r.mods }); }
-      if (dist.length === runs) add(a.name, a.cost, dist, a.note || '');
-    }
+    // Desecrate (Knochen, Altered Collarbone, Putrefaction) und Vaal Orb: Verteilung per Stichprobe aus dem Simulator
+    sampled(/^(des|vaal|annl)/);
     // Annulment: „Gewinn“ heißt hier, einen unerwünschten Mod loszuwerden
     for (const a of list) if (/Annulment/.test(a.name) && !/Essence|Light/.test(a.name)) {
-      const dist = removeOne([{ p: 1, mods }], { side: /Sinistral/.test(a.name) ? 1 : /Dextral/.test(a.name) ? 2 : 0 });
+      const base = [{ p: 1, mods }];
+      const dist = /Greater Annulment/.test(a.name) ? removeOne(removeOne(base)) : removeOne(base, { side: /Sinistral/.test(a.name) ? 1 : /Dextral/.test(a.name) ? 2 : 0 });
       const bad = (o) => C.mods.filter((i) => !o.mods.includes(i)).every((i) => !hits([i]).size);
       a.clean = dist.filter((o) => !o.fail && bad(o)).reduce((x, o) => x + o.p, 0);
     }
@@ -313,9 +358,10 @@
       const best = g.tiers.filter((x) => x.tier <= C.targets[g.key]).map((x) => x.lvl);
       if (t && Math.min(...best) > C.ilvl) issues.push(L(`„${short(g.label)}“ braucht Item-Level ${Math.min(...best)}`, `“${short(g.label)}” needs item level ${Math.min(...best)}`));
       if (g.pool && g.pool !== C.rune && RUNES[g.pool]) issues.push(L(`„${short(g.label)}“ rollt nur mit ${RUNES[g.pool].name} im Sockel`, `“${short(g.label)}” only rolls with ${RUNES[g.pool].name} socketed`));
-      if (g.tiers.every((x) => x.essOnly || !x.w) && !C.essences.some((e) => e.tier.group === g)) issues.push(L(`„${short(g.label)}“ kann nicht zufällig erscheinen`, `“${short(g.label)}” can’t roll randomly`));
+      if (g.gen === 6 && !C.hasSac) issues.push(L(`„${short(g.label)}“ gibt es nur per Orb of Sacrifice`, `“${short(g.label)}” only via Orb of Sacrifice`));
+      if (g.gen !== 6 && g.tiers.every((x) => x.essOnly || !x.w) && !C.essences.some((e) => e.tier.group === g)) issues.push(L(`„${short(g.label)}“ kann nicht zufällig erscheinen`, `“${short(g.label)}” can’t roll randomly`));
     }
-    const des = gs.filter((g) => g.pool === 'desecrated'), cor = gs.filter((g) => g.pool === 'corrupted');
+    const des = gs.filter((g) => g.pool === 'desecrated'), cor = gs.filter((g) => g.gen > 2);
     if (des.length > 1) issues.push(L('Nur ein Desecrated-Mod pro Item möglich', 'Only one desecrated mod per item'));
     if (cor.length > 1) issues.push(L('Nur eine Vaal-Verzauberung pro Item möglich', 'Only one Vaal enchantment per item'));
     if (need[0] > C.cap) issues.push(L(`${need[0]} Präfixe gewünscht – höchstens ${C.cap} möglich`, `${need[0]} prefixes wanted – at most ${C.cap} possible`));
@@ -338,7 +384,9 @@
     if (!item) return null;
     const ilvl = text.match(/(Item Level|Gegenstandsstufe):\s*(\d+)/i);
     const lines = item.mods.filter((m) => m.k === 'mod').map((m) => m.t);
+    const fr = new Set(String(text).split(/\r?\n/).filter((l) => /\(fractured\)\s*$/i.test(l)).map((l) => l.replace(/\s*\(fractured\)\s*$/i, '').trim()));
     const found = [], unknown = [];
+    let frac = null;
     const re = (t) => {
       const ranges = [];
       const src = t.split(' / ').map((seg) => '^' + seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -364,13 +412,14 @@
         const score = (fit ? 1000 : 0) + c.src.length * 100 - c.t.tier;
         if (!best || score > best.score) best = { c, idx, score };
       }
-      if (best) { best.idx.forEach((j) => used.add(j)); found.push(best.c.t.i); }
+      if (best) { best.idx.forEach((j) => used.add(j)); found.push(best.c.t.i); if (best.idx.some((j) => fr.has(lines[j]))) frac = best.c.t.i; }
       else unknown.push(lines[li]);
     }
-    const rune = /Can roll Decay modifiers/i.test(text) ? 'decay' : /Can roll Marksman modifiers/i.test(text) ? 'marksman' : '';
+    const rm = text.match(/Can roll (\w+) modifiers/i);
+    const rune = (rm && Object.keys(RUNES).find((k) => RUNES[k].pool.toLowerCase() === rm[1].toLowerCase())) || '';
     const des = found.find((i) => T(i).pool === 'desecrated') ?? null;
     const corrupt = /^\s*(Corrupted|Verderbt)\s*$/mi.test(text);
-    return { rarity: ['normal', 'magic', 'rare'].includes(item.rarity) ? item.rarity : 'rare', ilvl: ilvl ? +ilvl[2] : null, mods: found.filter((i) => T(i).gen <= 2), unknown, cls: item.cls, rune, des, corrupt };
+    return { rarity: ['normal', 'magic', 'rare'].includes(item.rarity) ? item.rarity : 'rare', ilvl: ilvl ? +ilvl[2] : null, mods: found.filter((i) => T(i).gen <= 2), unknown, cls: item.cls, rune, des, frac, corrupt };
   }
 
   /* ---------------------------------------------------------- Preise */
@@ -457,14 +506,16 @@
         const lord = g.tags.find((t) => LORDS[t]);
         return `<span class="cr-tag des" title="${L('Nur per Desecrate (Knochen) – beim Aufdecken im Well of Souls als eine von 3 Optionen', 'Only via Desecrate (bones) – offered as one of 3 options when revealing at the Well of Souls')}">Desecrated${lord ? ' · ' + esc(lord[0].toUpperCase() + lord.slice(1)) : ''}</span>`;
       }
+      if (g.pool === 'corruption_upgrade') return `<span class="cr-tag vaal" title="${L(`Nur per ${SACRIFICE[boneKind()] || 'Orb of Sacrifice'}: verbessert die Vaal-Verzauberung auf einem corrupted Item`, `Only via ${SACRIFICE[boneKind()] || 'Orb of Sacrifice'}: upgrades the Vaal enchantment on a corrupted item`)}">Sacrifice</span>`;
+      if (g.pool === 'breach_otherworldly') return `<span class="cr-tag des" title="${L('Nur per Altered Collarbone – beim Aufdecken als Option möglich', 'Only via Altered Collarbone – can be offered when revealing')}">Otherworldly</span>`;
       if (g.pool === 'corrupted') return `<span class="cr-tag vaal" title="${L('Nur per Vaal Orb: 1 von 4 Ausgängen ist eine Verzauberung', 'Only via Vaal Orb: 1 of 4 outcomes is an enchantment')}">Vaal</span>`;
       return '';
     };
     const side = (gen) => {
       const total = C.groups.filter((g) => g.gen === gen).reduce((s, g) => s + g.tiers.filter((t) => t.lvl <= C.ilvl && live(t)).reduce((x, t) => x + t.w, 0), 0);
       const gs = C.groups.filter((g) => g.gen === gen && (!q || g.tiers.some((t) => t.text.toLowerCase().includes(q)) || g.tags.some((t) => t.toLowerCase().includes(q))));
-      if (gen === 5 && !C.groups.some((g) => g.gen === 5)) return '';
-      return `<h3>${gen === 1 ? L('Präfixe', 'Prefixes') : gen === 2 ? L('Suffixe', 'Suffixes') : L('Vaal-Verzauberungen (Corrupted)', 'Vaal enchantments (corrupted)')}</h3>
+      if (gen > 2 && !C.groups.some((g) => g.gen === gen)) return '';
+      return `<h3>${gen === 1 ? L('Präfixe', 'Prefixes') : gen === 2 ? L('Suffixe', 'Suffixes') : gen === 6 ? L('Verbesserte Verzauberungen (Orb of Sacrifice)', 'Upgraded enchantments (Orb of Sacrifice)') : L('Vaal-Verzauberungen (Corrupted)', 'Vaal enchantments (corrupted)')}</h3>
         ${gs.map((g) => {
           const avail = g.tiers.filter((t) => t.lvl <= C.ilvl), w = avail.reduce((s, t) => s + t.w, 0);
           const open = C.open.has(g.key), target = C.targets[g.key];
@@ -472,7 +523,7 @@
             <div class="cr-row" data-action="craft-open" data-key="${esc(g.key)}">
               <span class="cr-chev">${open ? '▾' : '▸'}</span>
               <span class="cr-text">${esc(g.label)}${g.tiers.every((t) => t.essOnly) ? ` <span class="cr-tag">${L('nur Essenz', 'essence only')}</span>` : ''}${RUNES[g.pool] ? ` <span class="cr-tag ${g.pool === C.rune ? 'on' : ''}" title="${L(`Rollt nur mit ${RUNES[g.pool].name} im Sockel`, `Only rolls with ${RUNES[g.pool].name} socketed`)}">${RUNES[g.pool].pool}</span>` : ''} ${special(g)}</span>
-              <span class="cr-meta">${avail.length}/${g.tiers.length} ${L('Stufen', 'tiers')} · ${g.pool === 'corrupted' ? (enchW ? pct(0.25 * w / enchW) : '–') : total && live(g) ? pct(w / total) : '–'}</span>
+              <span class="cr-meta">${avail.length}/${g.tiers.length} ${L('Stufen', 'tiers')} · ${g.gen === 6 ? '–' : g.pool === 'corrupted' ? (enchW ? pct(0.25 * w / enchW) : '–') : total && live(g) ? pct(w / total) : '–'}</span>
               ${target ? `<span class="cr-badge">${L('Ziel', 'Target')} T${target}+</span>` : ''}
             </div>
             ${open ? `<table class="cr-tiers"><tbody>${g.tiers.map((t) => `<tr class="${t.lvl > C.ilvl ? 'off' : ''} ${target && t.tier <= target ? 'hit' : ''}">
@@ -483,7 +534,7 @@
           </div>`;
         }).join('') || `<p class="muted small">${L('Nichts gefunden', 'Nothing found')}</p>`}`;
     };
-    return side(1) + side(2) + side(5);
+    return side(1) + side(2) + side(5) + side(6);
   }
   function modList() {
     return `<label class="search inline-search">${icon('search')}<input id="cr-search" placeholder="${L('Mods suchen (z. B. Leben, Resistenz) …', 'Search mods (e.g. life, resistance) …')}" value="${esc(C.q)}"></label>
@@ -496,16 +547,17 @@
     const got = hits(C.mods);
     return `<section class="cr-card"><h3>${L('Dein Item', 'Your item')}</h3>
       <div class="seg cr-rar">${Object.entries(RAR).map(([k, v]) => `<button class="${C.rarity === k ? 'on' : ''}" data-action="craft-rarity" data-r="${k}">${esc(L(...v))}</button>`).join('')}</div>
-      ${runePicker()}
+      ${runePicker()}${catPicker()}
       <div class="cr-slots">${L('Präfixe', 'Prefixes')} ${p}/${max[0]} · ${L('Suffixe', 'Suffixes')} ${s}/${max[1]}
         ${C.hasVaal ? `<label class="cr-corrupt"><input type="checkbox" data-change="craft-corrupt" ${C.corrupt ? 'checked' : ''}> Corrupted</label>` : ''}</div>
       ${C.mods.length ? `<ul class="cr-list">${C.mods.map((i) => { const t = T(i); return `<li class="${got.has(t.key) ? 'good' : t.gen > 2 ? '' : 'bad'}">
-          <span class="cr-side-tag">${sideTag(t)}</span><span>${esc(t.text)} <small>T${t.tier}</small>${i === C.des ? ' <span class="cr-tag des">Desecrated</span>' : ''}</span>
+          <span class="cr-side-tag">${sideTag(t)}</span><span>${esc(t.text)} <small>T${t.tier}</small>${i === C.des ? ' <span class="cr-tag des">Desecrated</span>' : ''}${i === C.frac ? ' <span class="cr-tag frac">Fractured</span>' : ''}</span>
+          ${isEx(i) && C.rarity === 'rare' ? `<button class="icon-btn cr-desbtn ${i === C.frac ? 'on' : ''}" data-action="craft-frac" data-i="${i}" title="${L('Fractured: Chaos, Annulment und Essenzen entfernen ihn nicht (nur einer pro Item)', 'Fractured: Chaos, Annulment and essences can’t remove it (one per item)')}">F</button>` : ''}
           ${boneKind() && isEx(i) && t.pool !== 'desecrated' ? `<button class="icon-btn cr-desbtn ${i === C.des ? 'on' : ''}" data-action="craft-des" data-i="${i}" title="${L('Kam per Desecrate drauf (dann geht kein weiteres Desecrate, Omen of Light entfernt ihn)', 'Came from Desecrate (no further desecration; Omen of Light removes it)')}">D</button>` : ''}
           <button class="icon-btn" data-action="craft-delmod" data-i="${i}" title="${L('Entfernen', 'Remove')}">${icon('x')}</button></li>`; }).join('')}</ul>`
         : `<p class="muted small">${C.rarity === 'normal' ? L('Weißes Item ohne Mods – oder Mods links mit + eintragen bzw. Item-Text einfügen.', 'White item without mods – or add mods on the left with + or paste item text.') : L('Noch keine Mods eingetragen.', 'No mods entered yet.')}</p>`}
       ${Object.keys(C.targets).length && blocked(C.mods) ? `<div class="cr-issue">${L('Blockiert: die fehlenden Ziele passen so nicht mehr drauf (Platz voll oder gleiche Mod-Gruppe in schlechterer Stufe). Erst einen Mod entfernen – Annulment oder Chaos.', 'Blocked: the missing targets no longer fit (slot full or same mod group in a worse tier). Remove a mod first – Annulment or Chaos.')}</div>` : ''}
-      ${C.corrupt ? `<div class="cr-issue">${L('Corrupted: das Item lässt sich nicht mehr verändern.', 'Corrupted: the item can no longer be modified.')}</div>` : ''}
+      ${C.corrupt ? `<div class="cr-issue">${C.hasSac ? L(`Corrupted: nur noch ${SACRIFICE[boneKind()]} möglich (verbessert die Verzauberung, entfernt einen Mod).`, `Corrupted: only ${SACRIFICE[boneKind()]} still works (upgrades the enchantment, removes a mod).`) : L('Corrupted: das Item lässt sich nicht mehr verändern.', 'Corrupted: the item can no longer be modified.')}</div>` : ''}
       ${C.mods.length ? `<button class="btn btn-sm btn-ghost" data-action="craft-clear">${L('Item leeren', 'Clear item')}</button>` : ''}
     </section>`;
   }
@@ -515,6 +567,12 @@
     return `<div class="cr-rune"><span class="muted small">${L('Rune im Sockel', 'Socketed rune')}</span><div class="seg">
       <button class="${!C.rune ? 'on' : ''}" data-action="craft-rune" data-r="">${L('keine', 'none')}</button>
       ${C.pools.map((k) => `<button class="${C.rune === k ? 'on' : ''}" data-action="craft-rune" data-r="${k}" title="${L(`Schaltet die ${RUNES[k].pool}-Mods frei`, `Unlocks the ${RUNES[k].pool} mods`)}">${esc(RUNES[k].name)}</button>`).join('')}</div></div>`;
+  }
+  function catPicker() {
+    if (!catHere()) return '';
+    return `<label class="cr-rune"><span class="muted small" title="${L('Mit Omen of Catalysing Exaltation: Mods mit passendem Tag werden beim nächsten Exalted Orb wahrscheinlicher (Annahme: 20 % Qualität = × 5). Kosten der Katalysatoren in die Basis-Kosten einrechnen.', 'With Omen of Catalysing Exaltation: mods with the matching tag become likelier on the next Exalted Orb (assumption: 20% quality = × 5). Add the catalyst cost to the base cost.')}">${L('Katalysator-Qualität (20 %)', 'Catalyst quality (20%)')}</span>
+      <select class="select select-sm" data-change="craft-catal"><option value="">${L('keine', 'none')}</option>
+        ${Object.entries(CATALYSTS).map(([k, [n]]) => `<option value="${k}" ${C.catal === k ? 'selected' : ''}>${esc(`${findCat(C.page)?.id === 'jewel' ? 'Refined ' : ''}${n} Catalyst`)}</option>`).join('')}</select></label>`;
   }
   const runeCost = () => (C.rune ? priceOf([RUNES[C.rune].name, "Artificer's Orb"]) ?? 0 : 0);
 
@@ -533,14 +591,14 @@
   function stepBox() {
     if (!Object.keys(C.targets).length) return '';
     const list = actions();
-    if (C.corrupt) return `<section class="cr-card"><h3>${L('Nächster Schritt', 'Next step')}</h3><p class="muted small">${L('Corrupted – hier geht nichts mehr. Vaal Orb immer erst ganz am Ende benutzen.', 'Corrupted – nothing more to do. Always use a Vaal Orb last.')}</p></section>`;
+    if (C.corrupt && !list.length) return `<section class="cr-card"><h3>${L('Nächster Schritt', 'Next step')}</h3><p class="muted small">${L('Corrupted – hier geht nichts mehr. Vaal Orb immer erst ganz am Ende benutzen.', 'Corrupted – nothing more to do. Always use a Vaal Orb last.')}</p></section>`;
     if (!list.length) return `<section class="cr-card"><h3>${L('Nächster Schritt', 'Next step')}</h3><p class="muted small">${L('Für diesen Zustand gibt es keinen passenden Schritt.', 'No matching step for this state.')}</p></section>`;
     for (const a of list) a.price = priceOf(a.cost);
     const stuck = blocked(C.mods);
-    const score = (a) => (stuck && a.clean != null ? a.clean - a.loss * 0.5 : a.clean != null ? -1 : a.gain);
+    const score = (a) => (a.lock != null ? a.lock * 0.3 : stuck && a.clean != null ? a.clean - a.loss * 0.5 : a.clean != null ? -1 : a.gain);
     list.sort((a, b) => score(b) - score(a) || a.block - b.block || a.loss - b.loss);
     if (!stuck) for (const a of list) if (a.clean != null) a.clean = null;
-    const useful = list.filter((a) => a.gain > 0 || a.clean > 0);
+    const useful = list.filter((a) => a.gain > 0 || a.clean > 0 || a.lock > 0);
     const shown = C.all || !useful.length ? list : useful.slice(0, 8);
     const best = list[0];
     return `<section class="cr-card"><h3>${L('Nächster Schritt', 'Next step')}</h3>
@@ -550,12 +608,12 @@
         <th class="num" title="${L('Danach passen die fehlenden Ziele nicht mehr (Platz voll oder gleiche Mod-Gruppe in schlechter Stufe) – nur mit Chaos/Annulment zu retten', 'Afterwards the missing targets no longer fit (slot full or same mod group in a worse tier) – only fixable with Chaos/Annulment')}">${L('Blockiert', 'Blocked')}</th>
         <th class="num">${L('Fertig', 'Done')}</th><th class="num">${L('Preis', 'Price')}</th></tr></thead><tbody>
         ${shown.map((a) => `<tr class="${a === best && score(a) > 0 ? 'best' : ''}"><td><b>${esc(a.name)}</b>${a.note ? `<small>${esc(a.note)}</small>` : ''}</td>
-          <td class="num good">${a.clean != null ? `<span title="${L('Entfernt einen unerwünschten Mod', 'Removes an unwanted mod')}">${pct(a.clean)}*</span>` : pct(a.gain)}</td>
+          <td class="num good">${a.lock != null ? `<span title="${L('Chance, dass ein Ziel-Mod fest wird', 'Chance that a target mod gets locked')}">${pct(a.lock)}†</span>` : a.clean != null ? `<span title="${L('Entfernt einen unerwünschten Mod', 'Removes an unwanted mod')}">${pct(a.clean)}*</span>` : pct(a.gain)}</td>
           <td class="num ${a.loss ? 'bad' : 'muted'}">${pct(a.loss)}</td><td class="num ${a.block ? 'warn' : 'muted'}">${pct(a.block)}</td>
           <td class="num">${pct(a.done)}</td><td class="num muted">${fmtPrice(a.price)}</td></tr>`).join('')}
       </tbody></table></div>
       ${list.length > shown.length || C.all ? `<button class="btn btn-sm btn-ghost" data-action="craft-all">${C.all ? L('Weniger zeigen', 'Show fewer') : L(`Alle ${list.length} Schritte zeigen`, `Show all ${list.length} steps`)}</button>` : ''}
-      <p class="muted small">${L('* bei Annulment: Chance, einen unerwünschten Mod zu entfernen. Preise pro Anwendung (Währung + Omen) von poe.ninja, Liga aus den Preis-Einstellungen. Ø-Gesamtkosten einer ganzen Strategie rechnet der Rechner noch nicht.', '* for Annulment: chance to remove an unwanted mod. Prices per use (currency + omen) from poe.ninja, league from the price settings. Average total cost of a full strategy is not calculated yet.')}</p>
+      <p class="muted small">${list.some((a) => a.lock != null) ? L('† bei Fracturing: Chance, dass ein Ziel-Mod fest wird. ', '† for Fracturing: chance that a target mod gets locked. ') : ''}${L('* bei Annulment: Chance, einen unerwünschten Mod zu entfernen. Preise pro Anwendung (Währung + Omen) von poe.ninja, Liga aus den Preis-Einstellungen. Ø-Gesamtkosten einer ganzen Strategie rechnet der Rechner noch nicht.', '* for Annulment: chance to remove an unwanted mod. Prices per use (currency + omen) from poe.ninja, league from the price settings. Average total cost of a full strategy is not calculated yet.')}</p>
     </section>`;
   }
 
@@ -566,7 +624,7 @@
   const PRE = ['', 'Greater ', 'Perfect '];
   /** Alle Aktionen des Simulators: id → {name, cost, run(state)} (run gibt null zurück, wenn nicht anwendbar) */
   function simActs() {
-    if (C.simActs?.page === C.page && C.simActs.ilvl === C.ilvl && C.simActs.rune === C.rune) return C.simActs.list;
+    if (C.simActs?.page === C.page && C.simActs.ilvl === C.ilvl && C.simActs.rune === C.rune && C.simActs.catal === C.catal) return C.simActs.list;
     const cache = new Map();
     // berechtigte Mod-Gruppen je (Mindeststufe, Seite) – Auswahl erst Gruppe, dann Stufe
     const elig = (minLvl, side) => {
@@ -578,16 +636,23 @@
       return cache.get(k);
     };
     const roll = (list, w) => { let x = Math.random() * w; for (const e of list) if ((x -= e.w) <= 0) return e; return list[list.length - 1]; };
-    const pick = (mods, rarity, minLvl = 0, side = 0) => {
-      const used = sides(mods), max = MAX[rarity], fams = new Set(mods.flatMap((i) => T(i).fam));
-      const list = elig(minLvl, side).filter((e) => used[e.g.gen - 1] < max[e.g.gen - 1] && !e.g.fam.some((f) => fams.has(f)));
+    // opt.homog: nur Gruppen mit einem Tag der vorhandenen Mods; opt.cat: Katalysator-Gruppen × CAT_MULT
+    const pick = (mods, rarity, minLvl = 0, side = 0, opt = {}) => {
+      const used = sides(mods), max = MAX[rarity], fams = new Set(mods.flatMap((i) => T(i).fam)), tags = opt.homog && modTags(mods);
+      const list = elig(minLvl, side).filter((e) => used[e.g.gen - 1] < max[e.g.gen - 1] && !e.g.fam.some((f) => fams.has(f)) && (!tags || e.g.tags.some((x) => tags.has(x))));
       if (!list.length) return null;
-      const e = roll(list, list.reduce((s, x) => s + x.w, 0));
+      let e;
+      if (opt.cat) {
+        const ws = list.map((x) => x.w * (catHit(x.g) ? CAT_MULT : 1));
+        let x = Math.random() * ws.reduce((a, b) => a + b, 0);
+        e = list.find((_, k) => (x -= ws[k]) <= 0) || list[list.length - 1];
+      } else e = roll(list, list.reduce((s, x) => s + x.w, 0));
       return roll(e.tiers, e.w).i;
     };
-    const add = (mods, rarity, minLvl, side) => { const i = pick(mods, rarity, minLvl, side); return i == null ? null : [...mods, i]; };
-    const remove = (mods, side = 0, lowest = false) => {
-      let c = mods.filter((i) => isEx(i) && (!side || T(i).gen === side));
+    const add = (mods, rarity, minLvl, side, opt) => { const i = pick(mods, rarity, minLvl, side, opt); return i == null ? null : [...mods, i]; };
+    // keep = fractured Mod (wird nie entfernt)
+    const remove = (mods, side = 0, lowest = false, keep = null) => {
+      let c = mods.filter((i) => isEx(i) && i !== keep && (!side || T(i).gen === side));
       if (lowest && c.length) { const lo = Math.min(...c.map((i) => T(i).lvl)); c = c.filter((i) => T(i).lvl === lo); }
       if (!c.length) return null;
       const x = c[Math.floor(Math.random() * c.length)];
@@ -595,10 +660,13 @@
     };
     const list = [];
     // Corrupted: nichts geht mehr. Der Desecrated-Mod (d) bleibt markiert, solange er drauf ist.
-    const def = (id, name, cost, run, note = '') => list.push({ id, name, cost, note, run: (s) => {
-      if (s.c) return null;
+    // anyState: auch auf corrupted Items (Orb of Sacrifice). Desecrated (d), fractured (f) und Katalysator-Qualität (q) bleiben erhalten.
+    const def = (id, name, cost, run, note = '', anyState = false) => list.push({ id, name, cost, note, run: (s) => {
+      if (s.c && !anyState) return null;
       const o = run(s);
       if (o && o.d === undefined && s.d != null && o.mods.includes(s.d)) o.d = s.d;
+      if (o && o.f === undefined && s.f != null && o.mods.includes(s.f)) o.f = s.f;
+      if (o && o.q === undefined) o.q = s.q;
       return o;
     } });
     for (const k of [0, 1, 2]) {
@@ -608,6 +676,7 @@
     }
     def('reg0s', 'Regal Orb + Omen of Sinistral Coronation', ['Regal Orb', 'Omen of Sinistral Coronation'], (s) => s.r === 'magic' && (s = add(s.mods, 'rare', 0, 1)) && { r: 'rare', mods: s });
     def('reg0d', 'Regal Orb + Omen of Dextral Coronation', ['Regal Orb', 'Omen of Dextral Coronation'], (s) => s.r === 'magic' && (s = add(s.mods, 'rare', 0, 2)) && { r: 'rare', mods: s });
+    def('reg0h', 'Regal Orb + Omen of Homogenising Coronation', ['Regal Orb', 'Omen of Homogenising Coronation'], (s) => s.r === 'magic' && (s = add(s.mods, 'rare', 0, 0, { homog: true })) && { r: 'rare', mods: s }, L('Mod mit gleichem Tag wie ein vorhandener', 'mod sharing a tag with an existing one'));
     const alch = (order) => (s) => {
       if (s.r !== 'normal') return null;
       let mods = [];
@@ -619,9 +688,10 @@
     def('alcd', 'Orb of Alchemy + Omen of Dextral Alchemy', ['Orb of Alchemy', 'Omen of Dextral Alchemy'], alch([1, 2, 2, 2]));
     for (const k of [0, 1, 2]) {
       const ex = `${PRE[k]}Exalted Orb`, ch = `${PRE[k]}Chaos Orb`, lv = LV.r[k];
-      const exalt = (side, two) => (s) => {
-        if (s.r !== 'rare' || s.mods.length >= 2 * C.cap - (two ? 1 : 0)) return null;
-        let m = add(s.mods, 'rare', lv, side);
+      const exalt = (side, two, opt) => (s) => {
+        if (s.r !== 'rare' || s.mods.length >= 2 * C.cap - (two ? 1 : 0) || (opt?.cat && !s.q)) return null;
+        let m = add(s.mods, 'rare', lv, side, opt);
+        if (opt?.cat) return m && { r: 'rare', mods: m, q: false };   // Qualität verbraucht
         if (m && two) m = add(m, 'rare', lv, side) || m;
         return m && { r: 'rare', mods: m };
       };
@@ -629,9 +699,11 @@
       def(`exa${k}s`, `${ex} + Omen of Sinistral Exaltation`, [ex, 'Omen of Sinistral Exaltation'], exalt(1));
       def(`exa${k}d`, `${ex} + Omen of Dextral Exaltation`, [ex, 'Omen of Dextral Exaltation'], exalt(2));
       def(`exa${k}g`, `${ex} + Omen of Greater Exaltation`, [ex, 'Omen of Greater Exaltation'], exalt(0, true));
+      if (!k) def('exa0h', `${ex} + Omen of Homogenising Exaltation`, [ex, 'Omen of Homogenising Exaltation'], exalt(0, false, { homog: true }), L('Mod mit gleichem Tag wie ein vorhandener', 'mod sharing a tag with an existing one'));
+      if (!k && C.catal) def('exa0c', `${ex} + Omen of Catalysing Exaltation`, [ex, 'Omen of Catalysing Exaltation'], exalt(0, false, { cat: true }), L(`${CATALYSTS[C.catal][0]}-Mods × ${CAT_MULT}, verbraucht die Qualität`, `${CATALYSTS[C.catal][0]} mods × ${CAT_MULT}, consumes the quality`));
       const chaos = (side, lowest) => (s) => {
         if (s.r !== 'rare' || !s.mods.length) return null;
-        const r = remove(s.mods, side, lowest);
+        const r = remove(s.mods, side, lowest, s.f);
         const m = r && add(r, 'rare', lv);
         return m && { r: 'rare', mods: m };
       };
@@ -640,23 +712,38 @@
       def(`cha${k}s`, `${ch} + Omen of Sinistral Erasure`, [ch, 'Omen of Sinistral Erasure'], chaos(1));
       def(`cha${k}d`, `${ch} + Omen of Dextral Erasure`, [ch, 'Omen of Dextral Erasure'], chaos(2));
     }
-    const annul = (side) => (s) => { if (s.r === 'normal') return null; const m = remove(s.mods, side); return m && { r: s.r, mods: m }; };
+    const annul = (side) => (s) => { if (s.r === 'normal') return null; const m = remove(s.mods, side, false, s.f); return m && { r: s.r, mods: m }; };
     def('ann', 'Orb of Annulment', ['Orb of Annulment'], annul(0));
     def('anns', 'Orb of Annulment + Omen of Sinistral Annulment', ['Orb of Annulment', 'Omen of Sinistral Annulment'], annul(1));
     def('annd', 'Orb of Annulment + Omen of Dextral Annulment', ['Orb of Annulment', 'Omen of Dextral Annulment'], annul(2));
+    def('ann2', 'Orb of Annulment + Omen of Greater Annulment', ['Orb of Annulment', 'Omen of Greater Annulment'], (s) => {
+      if (s.r === 'normal') return null;
+      const m = remove(s.mods, 0, false, s.f), m2 = m && remove(m, 0, false, s.f);
+      return m2 && { r: s.r, mods: m2 };
+    }, L('entfernt 2 zufällige Mods', 'removes 2 random mods'));
+    // Fracturing Orb: ein zufälliger Mod eines seltenen Items mit mind. 4 Mods wird fest (nur einer pro Item)
+    def('frac', 'Fracturing Orb', ['Fracturing Orb'], (s) => {
+      const ex = s.mods.filter(isEx);
+      if (s.r !== 'rare' || s.f != null || ex.length < 4) return null;
+      return { r: 'rare', mods: s.mods, f: ex[Math.floor(Math.random() * ex.length)] };
+    }, L('macht einen zufälligen Mod fest – ab 4 Mods', 'locks a random mod – needs 4 mods'));
     C.essences.forEach((e, n) => {
       const t = e.tier;
       if (t.lvl > C.ilvl) return;
       const fits = (m) => !clash(m, t) && sides(m)[t.gen - 1] < C.cap;
-      def(`ess${n}`, e.name, [e.name], e.perfect
-        ? (s) => { if (s.r !== 'rare' || !s.mods.length) return null; const m = remove(s.mods); return m && fits(m) ? { r: 'rare', mods: [...m, t.i] } : null; }
-        : (s) => (s.r === 'magic' && fits(s.mods) ? { r: 'rare', mods: [...s.mods, t.i] } : null));
+      const perfect = (side) => (s) => { if (s.r !== 'rare' || !s.mods.length) return null; const m = remove(s.mods, side, false, s.f); return m && fits(m) ? { r: 'rare', mods: [...m, t.i] } : null; };
+      def(`ess${n}`, e.name, [e.name], e.perfect ? perfect(0) : (s) => (s.r === 'magic' && fits(s.mods) ? { r: 'rare', mods: [...s.mods, t.i] } : null));
+      if (e.perfect) {   // Crystallisation-Omen: entfernt nur Präfix bzw. Suffix
+        def(`ess${n}s`, `${e.name} + Omen of Sinistral Crystallisation`, [e.name, 'Omen of Sinistral Crystallisation'], perfect(1), L('entfernt einen Präfix', 'removes a prefix'));
+        def(`ess${n}d`, `${e.name} + Omen of Dextral Crystallisation`, [e.name, 'Omen of Dextral Crystallisation'], perfect(2), L('entfernt einen Suffix', 'removes a suffix'));
+      }
     });
     // Desecrate: Knochen fügt einen verdeckten Mod hinzu (Platz voll → zufälliger Mod fliegt raus), Aufdecken zeigt 3 Optionen,
     // davon mindestens eine exklusive (ab Item-Level 65). Gewählt wird ein fehlender Ziel-Mod, sonst irgendeine Option.
     const kind = boneKind();
     if (kind) {
       const exAll = C.tiers.filter((t) => t.pool === 'desecrated' && t.lvl <= C.ilvl);
+      const exOther = [...exAll, ...C.tiers.filter((t) => t.pool === 'breach_otherworldly')];   // Altered Collarbone
       const drawFrom = (norm, ex, avoid) => {
         const items = [];
         let tot = 0;
@@ -667,10 +754,10 @@
         for (const [w, it] of items) if ((x -= w) <= 0) { hit = it; break; }
         return hit.g ? roll(hit.tiers, hit.w).i : hit.i;
       };
-      const reveal = (mods, side, ml, lord, echoes) => {
+      const reveal = (mods, side, ml, lord, echoes, other) => {
         const fams = new Set(mods.flatMap((i) => T(i).fam));
         const norm = elig(ml, side).filter((e) => !e.g.fam.some((f) => fams.has(f)));
-        const ex = exAll.filter((t) => t.gen === side && !t.fam.some((f) => fams.has(f)));
+        const ex = (other ? exOther : exAll).filter((t) => t.gen === side && !t.fam.some((f) => fams.has(f)));
         const exL = lord && ex.some((t) => t.tags.includes(lord)) ? ex.filter((t) => t.tags.includes(lord)) : ex;
         const got = hits(mods), good = (i) => C.targets[T(i).key] && T(i).tier <= C.targets[T(i).key] && !got.has(T(i).key);
         let any = null;
@@ -688,15 +775,23 @@
         }
         return any;
       };
-      const desecrate = (ml, maxIl, side0, lord, echoes) => (s) => {
+      // Omen of Putrefaction: alle Mods (außer fractured) weg, jeder freie Platz bekommt einen Desecrated-Mod (aufgedeckt wie sonst), dann corrupted
+      const putrefy = (ml, maxIl, other) => (s) => {
+        if (s.r !== 'rare' || (maxIl && C.ilvl > maxIl)) return null;
+        let mods = s.f != null ? [s.f] : [];
+        const [p0, s0] = sides(mods), slots = [...Array(C.cap - p0).fill(1), ...Array(C.cap - s0).fill(2)].sort(() => Math.random() - 0.5);
+        for (const side of slots) { const i = reveal(mods, side, ml, '', false, other); if (i != null) mods = [...mods, i]; }
+        return { r: 'rare', mods, c: true, d: undefined, f: s.f };
+      };
+      const desecrate = (ml, maxIl, side0, lord, echoes, other) => (s) => {
         if (s.r !== 'rare' || s.d != null || (maxIl && C.ilvl > maxIl)) return null;
         let mods = s.mods, side = side0;
         const [p, x] = sides(mods), full = (g) => (g === 1 ? p : x) >= C.cap;
-        if (side && full(side)) mods = remove(mods, side);
-        else if (!side && mods.length >= 2 * C.cap) { const before = mods; mods = remove(mods); side = mods && T(before.find((i) => !mods.includes(i))).gen; }
+        if (side && full(side)) mods = remove(mods, side, false, s.f);
+        else if (!side && mods.length >= 2 * C.cap) { const before = mods; mods = remove(mods, 0, false, s.f); side = mods && T(before.find((i) => !mods.includes(i))).gen; }
         else if (!side) side = !full(1) && !full(2) ? (Math.random() < 0.5 ? 1 : 2) : full(1) ? 2 : 1;
         if (!mods) return null;
-        const i = reveal(mods, side, ml, lord, echoes);
+        const i = reveal(mods, side, ml, lord, echoes, other);
         return i == null ? null : { r: 'rare', mods: [...mods, i], d: i };
       };
       for (const [k, pre, lim] of BONES) {
@@ -709,6 +804,16 @@
         def(`des${k}d`, `${bone} + Omen of Dextral Necromancy`, [bone, 'Omen of Dextral Necromancy'], desecrate(ml, mx, 2), both(L('nur Suffix', 'suffix only')));
         def(`des${k}e`, `${bone} + Omen of Abyssal Echoes`, [bone, 'Omen of Abyssal Echoes'], desecrate(ml, mx, 0, '', true), both(L('Optionen einmal neu würfeln', 'reroll the options once')));
         for (const l of lordsHere()) def(`des${k}${l[0]}`, `${bone} + ${LORDS[l]}`, [bone, LORDS[l]], desecrate(ml, mx, 0, l), both(L(`garantiert eine ${l[0].toUpperCase() + l.slice(1)}-Option`, `guarantees a ${l[0].toUpperCase() + l.slice(1)} option`)));
+        def(`des${k}p`, `${bone} + Omen of Putrefaction`, [bone, 'Omen of Putrefaction'], putrefy(ml, mx, false), both(L('ersetzt alle Mods durch Desecrated-Mods, dann corrupted (simuliert)', 'replaces all mods with desecrated ones, then corrupted (simulated)')));
+      }
+      // Altered Collarbone (Ring/Amulett/Gürtel): Aufdecken mit Chance auf Otherworldly-Mods (Breach)
+      if (kind === 'Collarbone' && exOther.length > exAll.length) {
+        const bone = 'Altered Collarbone', note = L('auch Otherworldly-Mods möglich (simuliert)', 'otherworldly mods possible too (simulated)');
+        def('desx', bone, [bone], desecrate(0, 0, 0, '', false, true), note);
+        def('desxs', `${bone} + Omen of Sinistral Necromancy`, [bone, 'Omen of Sinistral Necromancy'], desecrate(0, 0, 1, '', false, true), L('nur Präfix', 'prefix only'));
+        def('desxd', `${bone} + Omen of Dextral Necromancy`, [bone, 'Omen of Dextral Necromancy'], desecrate(0, 0, 2, '', false, true), L('nur Suffix', 'suffix only'));
+        def('desxe', `${bone} + Omen of Abyssal Echoes`, [bone, 'Omen of Abyssal Echoes'], desecrate(0, 0, 0, '', true, true), L('Optionen einmal neu würfeln', 'reroll the options once'));
+        def('desxp', `${bone} + Omen of Putrefaction`, [bone, 'Omen of Putrefaction'], putrefy(0, 0, true), L('ersetzt alle Mods, dann corrupted (simuliert)', 'replaces all mods, then corrupted (simulated)'));
       }
       def('annl', 'Orb of Annulment + Omen of Light', ['Orb of Annulment', 'Omen of Light'],
         (s) => (s.d != null && s.r !== 'normal' ? { r: s.r, mods: s.mods.filter((i) => i !== s.d) } : null), L('entfernt nur den Desecrated-Mod', 'removes only the desecrated mod'));
@@ -718,20 +823,33 @@
     if (C.hasVaal) {
       const ench = C.tiers.filter((t) => t.pool === 'corrupted' && t.lvl <= C.ilvl), ew = ench.reduce((x, t) => x + t.w, 0);
       const jewel = findCat(C.page)?.id === 'jewel';
-      def('vaal', 'Vaal Orb', ['Vaal Orb'], (s) => {
+      const vaalRun = (change) => (s) => {
         let mods = [...s.mods];
-        const o = Math.floor(Math.random() * 4);
+        const o = change ? 1 + Math.floor(Math.random() * 3) : Math.floor(Math.random() * 4);
         if (o === 1) {
-          for (const i of mods.filter(isEx).sort(() => Math.random() - 0.5).slice(0, 3)) {
+          for (const i of mods.filter((x) => isEx(x) && x !== s.f).sort(() => Math.random() - 0.5).slice(0, 3)) {
             const rest = mods.filter((x) => x !== i), n = pick(rest, s.r === 'normal' ? 'rare' : s.r, 0, T(i).gen);
             mods = n == null ? rest : [...rest, n];
           }
         } else if (o === 2 && ew) mods.push(roll(ench, ew).i);
-        else if (o === 3 && jewel) mods = (Math.random() < 0.5 ? remove(mods) : add(mods, 'any', 0, 0)) || mods;
-        return { r: s.r, mods, c: true, d: s.d != null && mods.includes(s.d) ? s.d : undefined };
-      }, L('1 von 4: Verzauberung, 1 von 4: bis zu 3 Mods neu – danach unveränderbar (simuliert)', '1 in 4: enchantment, 1 in 4: up to 3 mods rerolled – unmodifiable afterwards (simulated)'));
+        else if (o === 3 && jewel) mods = (Math.random() < 0.5 ? remove(mods, 0, false, s.f) : add(mods, 'any', 0, 0)) || mods;
+        return { r: s.r, mods, c: true, d: s.d != null && mods.includes(s.d) ? s.d : undefined, f: s.f };
+      };
+      def('vaal', 'Vaal Orb', ['Vaal Orb'], vaalRun(false), L('1 von 4: Verzauberung, 1 von 4: bis zu 3 Mods neu – danach unveränderbar (simuliert)', '1 in 4: enchantment, 1 in 4: up to 3 mods rerolled – unmodifiable afterwards (simulated)'));
+      def('vaalc', 'Vaal Orb + Omen of Corruption', ['Vaal Orb', 'Omen of Corruption'], vaalRun(true), L('immer eine Änderung: je 1 von 3 Verzauberung / Mods neu / Sockel (simuliert)', 'always a change: 1 in 3 each enchantment / mods rerolled / socket (simulated)'));
     }
-    C.simActs = { page: C.page, ilvl: C.ilvl, rune: C.rune, list, byId: new Map(list.map((a) => [a.id, a])) };
+    // Orb of Sacrifice: nur auf seltenem, corrupted Item mit Vaal-Verzauberung – verbessert sie und entfernt einen zufälligen Mod
+    if (C.hasSac) {
+      const name = SACRIFICE[boneKind()];
+      def('sac', name, [name], (s) => {
+        if (!s.c || s.r !== 'rare') return null;
+        const e = s.mods.find((i) => C.up.has(i));
+        if (e == null || s.mods.some((i) => T(i).gen === 6)) return null;
+        const ex = s.mods.filter((i) => isEx(i) && i !== s.f), x = ex.length ? ex[Math.floor(Math.random() * ex.length)] : null;
+        return { r: 'rare', mods: [...s.mods.filter((i) => i !== e && i !== x), C.up.get(e)], c: true };
+      }, L('verbessert die Verzauberung, entfernt einen zufälligen Mod', 'upgrades the enchantment, removes a random mod'), true);
+    }
+    C.simActs = { page: C.page, ilvl: C.ilvl, rune: C.rune, catal: C.catal, list, byId: new Map(list.map((a) => [a.id, a])) };
     return list;
   }
   const actById = (id) => (simActs(), C.simActs.byId.get(id));
@@ -783,7 +901,7 @@
     if (!steps.length) { toast(L('Erst Schritte hinzufügen.', 'Add some steps first.')); return; }
     if (steps.some((s) => !actById(s.act))) { toast(L('Ein Schritt hat keine gültige Aktion.', 'A step has no valid action.')); return; }
     const want = Math.max(1, Math.min(100000, +C.sim.runs || 1000));
-    const start = C.sim.from === 'item' ? calcState() : { r: 'normal', mods: [] };
+    const start = C.sim.from === 'item' ? calcState() : { r: 'normal', mods: [], q: !!C.catal };
     const R = { done: 0, bases: 1, actions: 0, aborted: 0, use: {}, step: steps.map(() => ({ run: 0, ok: 0, skip: 0 })),
       costs: [], items: [], dist: {}, t0: performance.now(), running: true, want };
     let cur = { ...start, mods: [...start.mods] }, at = 0, sinceBase = 0, spent = 0, basesNow = 1;
@@ -834,8 +952,8 @@
   const actOptions = (sel) => {
     const list = simActs(), groups = [
       [L('Normal → Magisch', 'Normal → Magic'), /^(tra)/], [L('Magisch', 'Magic'), /^(aug)/], [L('Magisch → Selten', 'Magic → Rare'), /^(reg|alc)/],
-      [L('Selten: hinzufügen', 'Rare: add'), /^exa/], [L('Selten: umwürfeln / entfernen', 'Rare: reroll / remove'), /^(cha|ann)/], [L('Essenzen', 'Essences'), /^ess/],
-      [L('Desecrate (Knochen, dann aufdecken)', 'Desecrate (bones, then reveal)'), /^des/], [L('Corrupt (zuletzt!)', 'Corrupt (last!)'), /^vaal/]];
+      [L('Selten: hinzufügen', 'Rare: add'), /^exa/], [L('Selten: umwürfeln / entfernen', 'Rare: reroll / remove'), /^(cha|ann)/], [L('Selten: Mod festmachen', 'Rare: lock a mod'), /^frac/], [L('Essenzen', 'Essences'), /^ess/],
+      [L('Desecrate (Knochen, dann aufdecken)', 'Desecrate (bones, then reveal)'), /^des/], [L('Corrupt (zuletzt!)', 'Corrupt (last!)'), /^(vaal|sac)/]];
     return groups.map(([label, re]) => `<optgroup label="${esc(label)}">${list.filter((a) => re.test(a.id)).map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</optgroup>`).join('');
   };
   function routeSelect(i, which, val) {
@@ -945,31 +1063,41 @@
   function planModel() {
     const G = Object.keys(C.targets).map((k) => C.groups.find((g) => g.key === k)).filter(Boolean);
     const CAP = C.cap, tab = {};
-    for (const ml of [0, 35, 40, 44, 50, 70]) {
-      const ent = [], bad = [0, 0, 0];
+    // Gewichte je Mindest-Stufe: Ziel-Gruppen einzeln (ent), Rest als „unerwünscht“ je Seite (bad).
+    // keep(g) = nur diese Gruppen (Homogenising), mult(g) = Faktor (Katalysator). lv = Ø-Mod-Level (für Whittling).
+    function buildTab(ml, keep = null, mult = null) {
+      const ent = [], bad = [0, 0, 0], lvB = [0, 0, 0];
       for (const g of C.groups) {
-        let all = 0, acc = 0;
-        for (const t of g.tiers) if (t.w && live(t) && t.lvl <= C.ilvl && t.lvl >= ml) { all += t.w; if (C.targets[g.key] && t.tier <= C.targets[g.key]) acc += t.w; }
+        if (keep && !keep(g)) continue;
+        const m = mult ? mult(g) : 1;
+        let all = 0, acc = 0, lvA = 0, lvW = 0;
+        for (const t of g.tiers) if (t.w && live(t) && t.lvl <= C.ilvl && t.lvl >= ml) {
+          const w = t.w * m;
+          all += w;
+          if (C.targets[g.key] && t.tier <= C.targets[g.key]) { acc += w; lvA += w * t.lvl; } else lvW += w * t.lvl;
+        }
         if (!all) continue;
         const tj = G.indexOf(g), bj = tj < 0 ? G.findIndex((x) => x.gen === g.gen && x.fam.some((f) => g.fam.includes(f))) : -1;
-        if (tj >= 0 || bj >= 0) ent.push({ gen: g.gen, all, acc, tj, bj });
-        else bad[g.gen] += all;
+        if (tj >= 0 || bj >= 0) ent.push({ gen: g.gen, all, acc, tj, bj, lvA: acc ? lvA / acc : 0, lvW: all > acc ? lvW / (all - acc) : 0 });
+        else { bad[g.gen] += all; lvB[g.gen] += lvW + lvA; }
       }
-      tab[ml] = { ent, bad };
+      return { ent, bad, lvB: lvB.map((x, k) => (bad[k] ? x / bad[k] : 0)) };
     }
+    for (const ml of [0, 35, 40, 44, 50, 70]) tab[ml] = buildTab(ml);
     // Zustand: {r: 0 normal|1 magisch|2 selten, st: [0 fehlt|1 drauf|2 falsche Stufe], b: [_, Präfixe, Suffixe],
     //          d: '' | 't' einer der fertigen Ziel-Mods kam per Desecrate | 'b<seite>' ein unerwünschter Mod dieser Seite ist der Desecrated-Mod,
     //          c: 1 = corrupted (dann nur noch „fertig“ G oder „verloren“ X)}
-    const key = (s) => (s.c ? (s.st.every((v) => v === 1) ? 'G' : 'X') : s.r + '|' + s.st.join('') + '|' + s.b[1] + s.b[2] + '|' + s.d);
+    // f: '' | 't' ein fertiger Ziel-Mod ist fractured | 'b<seite>' ein unerwünschter ist fractured; q: Katalysator-Qualität noch drauf
+    const key = (s) => (s.c ? (s.st.every((v) => v === 1) ? 'G' : 'X') : s.r + '|' + s.st.join('') + '|' + s.b[1] + s.b[2] + '|' + s.d + '|' + (s.f || '') + (s.q ? 'q' : ''));
     const occ = (s, gen) => s.b[gen] + s.st.reduce((n, v, j) => n + (v && G[j].gen === gen ? 1 : 0), 0);
     const total = (s) => occ(s, 1) + occ(s, 2);
-    const withSt = (s, j, v, r) => { const st = [...s.st]; st[j] = v; return { r, st, b: s.b, d: s.d }; };
-    const withBad = (s, gen, d, r) => { const b = [...s.b]; b[gen] += d; return { r, st: s.st, b, d: s.d }; };
+    const withSt = (s, j, v, r) => { const st = [...s.st]; st[j] = v; return { r, st, b: s.b, d: s.d, f: s.f, q: s.q }; };
+    const withBad = (s, gen, d, r) => { const b = [...s.b]; b[gen] += d; return { r, st: s.st, b, d: s.d, f: s.f, q: s.q }; };
     const Gx = G.map((g, j) => j).filter((j) => G[j].gen <= 2), JE = G.map((g, j) => j).filter((j) => G[j].gen > 2);
     const GOAL = { r: 2, st: G.map(() => 1), b: [0, 0, 0], d: '', c: 1 }, DEAD = { r: 2, st: G.map(() => 0), b: [0, 0, 0], d: '', c: 1 };
     const merge = (dist) => { const m = new Map(); for (const o of dist) { const k = key(o.s); const x = m.get(k); if (x) x.p += o.p; else m.set(k, { s: o.s, p: o.p }); } return [...m.values()]; };
-    function add(dist, r2, ml, side, strict) {
-      const out = [], { ent, bad } = tab[ml];
+    function add(dist, r2, ml, side, strict, tb = null) {
+      const out = [], { ent, bad } = tb || tab[ml];
       for (const { s, p } of dist) {
         const room = (gen) => occ(s, gen) < [0, 1, CAP][r2];
         const items = [];
@@ -992,15 +1120,17 @@
         Welcher fertige Ziel-Mod der Desecrated-Mod ist, merkt sich der Planer nicht (weniger Zustände): jeder gleich wahrscheinlich. */
     function removals(s, side) {
       const items = [], h1 = s.st.filter((v, j) => v === 1 && G[j].gen <= 2).length;
+      const fw = s.f === 't' && h1 ? 1 - 1 / h1 : 1;   // fractured Ziel-Mod (welcher, merkt sich der Planer nicht) bleibt
       s.st.forEach((v, j) => {
         if (!v || G[j].gen > 2 || (side && G[j].gen !== side)) return;
         const s2 = withSt(s, j, 0, s.r);
+        if (v === 1 && s.f === 't' && h1 === 1) return;
         if (s.d === 't' && v === 1) {
-          items.push({ s: { ...s2, d: '' }, g: G[j].gen, w: 1 / h1 });
-          if (h1 > 1) items.push({ s: s2, g: G[j].gen, w: 1 - 1 / h1 });
-        } else items.push({ s: s2, g: G[j].gen, w: 1 });
+          items.push({ s: { ...s2, d: '' }, g: G[j].gen, w: fw / h1 });
+          if (h1 > 1) items.push({ s: s2, g: G[j].gen, w: fw * (1 - 1 / h1) });
+        } else items.push({ s: s2, g: G[j].gen, w: v === 1 ? fw : 1 });
       });
-      for (const gen of [1, 2]) if (!side || side === gen) for (let k = 0; k < s.b[gen]; k++) items.push({ s: { ...withBad(s, gen, -1, s.r), d: !k && s.d === 'b' + gen ? '' : s.d }, g: gen, w: 1 });
+      for (const gen of [1, 2]) if (!side || side === gen) for (let k = 0; k < s.b[gen] - (s.f === 'b' + gen ? 1 : 0); k++) items.push({ s: { ...withBad(s, gen, -1, s.r), d: !k && s.d === 'b' + gen ? '' : s.d }, g: gen, w: 1 });
       const n = items.reduce((x, it) => x + it.w, 0);
       return items.map((x) => ({ s: x.s, g: x.g, p: x.w / n }));
     }
@@ -1016,12 +1146,13 @@
     // Desecrate: exklusive Mods je Seite; Optionen [exklusiv, alles, alles], gewählt wird ein fehlender Ziel-Mod
     // (bei mehreren der erste in der Ziel-Liste), sonst ein unerwünschter. Optionen unabhängig gezogen (Näherung).
     const kind = boneKind(), lords = lordsHere();
-    const XS = { 1: [], 2: [] };
-    for (const t of C.tiers) if (t.pool === 'desecrated' && t.gen <= 2 && t.lvl <= C.ilvl) {
-      const j = G.indexOf(t.group);
-      XS[t.gen].push({ j, ok: j >= 0 && t.tier <= C.targets[t.group.key], w: t.w, tags: t.tags });
+    const XS = { 1: [], 2: [] }, XO = { 1: [], 2: [] };   // XO: zusätzlich Otherworldly (Altered Collarbone)
+    for (const t of C.tiers) if ((t.pool === 'desecrated' && t.lvl <= C.ilvl || t.pool === 'breach_otherworldly') && t.gen <= 2) {
+      const j = G.indexOf(t.group), x = { j, ok: j >= 0 && t.tier <= C.targets[t.group.key], w: t.w, tags: t.tags };
+      if (t.pool === 'desecrated') XS[t.gen].push(x);
+      XO[t.gen].push(x);
     }
-    function optDists(s, g, ml, lord) {
+    function optDists(s, g, ml, lord, other) {
       const W = { tot: tab[ml].bad[g], acc: new Map() }, E = { tot: 0, acc: new Map() };
       const put = (o, j, w) => o.acc.set(j, (o.acc.get(j) || 0) + w);
       for (const e of tab[ml].ent) {
@@ -1031,7 +1162,7 @@
         W.tot += e.all;
         if (e.tj >= 0 && e.acc) put(W, j, e.acc);
       }
-      const xs = XS[g].filter((x) => !(x.j >= 0 && s.st[x.j]));
+      const xs = (other ? XO : XS)[g].filter((x) => !(x.j >= 0 && s.st[x.j]));
       for (const x of xs) { W.tot += x.w; if (x.ok) put(W, x.j, x.w); }
       const xl = lord && xs.some((x) => x.tags.includes(lord)) ? xs.filter((x) => x.tags.includes(lord)) : xs;
       for (const x of xl) { E.tot += x.w; if (x.ok) put(E, x.j, x.w); }
@@ -1045,7 +1176,7 @@
       if (echoes) { for (const h of hitsJ) h[1] *= 1 + before; before *= before; }
       return { hitsJ, miss: before };
     }
-    function desecrate(s, ml, side, lord, echoes) {
+    function desecrate(s, ml, side, lord, echoes, other) {
       const full = (g) => occ(s, g) >= CAP;
       let starts;
       if (side) starts = full(side) ? removals(s, side) : [{ s, g: side, p: 1 }];
@@ -1055,7 +1186,7 @@
       if (!starts.length) return null;
       const out = [];
       for (const { s: s2, g, p } of starts) {
-        const O = optDists(s2, g, ml, lord);
+        const O = optDists(s2, g, ml, lord, other);
         if (!O) continue;
         const r = reveal(O, echoes);
         for (const [j, q] of r.hitsJ) if (q > 0) out.push({ s: { ...withSt(s2, j, 1, 2), d: 't' }, p: p * q });
@@ -1069,19 +1200,54 @@
     const pe = JE.length ? ench.filter((t) => t.group === G[JE[0]] && t.tier <= C.targets[G[JE[0]].key]).reduce((x, t) => x + t.w, 0) / (ew || 1) : 1;
     const jewel = findCat(C.page)?.id === 'jewel';
     const comb = (a, b) => { let r = 1; for (let i = 0; i < b; i++) r *= (a - i) / (b - i); return r; };
-    function vaal(s) {
+    function vaal(s, change = false) {
       const n = total(s), h = Gx.length, k = Math.min(3, n), keep = k ? comb(n - h, k) / comb(n, k) : 1;
       const fourth = jewel ? 0.5 + 0.5 * (1 - h / Math.max(1, n)) : 1, plain = JE.length ? 0 : 1;
-      const p = 0.25 * plain + 0.25 * keep * plain + 0.25 * pe + 0.25 * fourth * plain;
+      const p = change ? (keep * plain + pe + fourth * plain) / 3 : 0.25 * plain + 0.25 * keep * plain + 0.25 * pe + 0.25 * fourth * plain;
       return [{ s: GOAL, p }, { s: DEAD, p: 1 - p }].filter((o) => o.p > 1e-12);
     }
     const ess = C.essences.map((e, n) => ({ e, n, j: G.indexOf(e.tier.group) })).filter((x) => x.j >= 0 && x.e.tier.lvl <= C.ilvl);
+    // Homogenising: nur Gruppen mit einem Tag der vorhandenen Ziel-Mods (nur ohne unerwünschte Mods – deren Tags kennt der Planer nicht)
+    const homogTabs = new Map();
+    const homogTab = (s) => {
+      const tags = new Set(G.filter((g, j) => s.st[j] && g.gen <= 2).flatMap((g) => g.tags));
+      if (!tags.size) return null;
+      const k = [...tags].sort().join('|');
+      if (!homogTabs.has(k)) homogTabs.set(k, buildTab(0, (g) => g.tags.some((t) => tags.has(t))));
+      return homogTabs.get(k);
+    };
+    const catTab = C.catal ? buildTab(0, null, (g) => (catHit(g) ? CAT_MULT : 1)) : null;
+    // Whittling: entfernt den Mod mit dem niedrigsten Level – geschätzt über das Ø-Level (Ziel-Stufen, falsche Stufen, unerwünschte je Seite)
+    const LVA = G.map((g, j) => tab[0].ent.find((e) => e.tj === j)?.lvA || 99), LVW = G.map((g, j) => tab[0].ent.find((e) => e.tj === j)?.lvW || 0);
+    function whittle(s) {
+      let best = null;
+      const h1 = s.st.filter((v, j) => v === 1 && G[j].gen <= 2).length;
+      s.st.forEach((v, j) => {
+        if (!v || G[j].gen > 2 || (v === 1 && s.f === 't' && h1 === 1)) return;
+        const lv = v === 1 ? LVA[j] : LVW[j];
+        if (!best || lv < best.lv) best = { lv, s: { ...withSt(s, j, 0, s.r), d: v === 1 && s.d === 't' && h1 === 1 ? '' : s.d } };
+      });
+      for (const gen of [1, 2]) if (s.b[gen] - (s.f === 'b' + gen ? 1 : 0) > 0 && (!best || tab[0].lvB[gen] <= best.lv))
+        best = { lv: tab[0].lvB[gen], s: { ...withBad(s, gen, -1, s.r), d: s.d === 'b' + gen && s.b[gen] === 1 ? '' : s.d } };
+      return best && [{ s: best.s, p: 1 }];
+    }
+    // Putrefaction: Erfolgschance einmal per Simulation (alle Mods neu → nur vom leeren Item aus sinnvoll)
+    const putr = {};
+    const putrP = (id) => {
+      if (putr[id] == null) {
+        const a = actById(id), keys = Object.keys(C.targets).filter((k) => C.groups.find((g) => g.key === k)?.gen <= 2);
+        let ok = 0;
+        if (a) for (let k = 0; k < 2000; k++) { const r = a.run({ r: 'rare', mods: [] }); if (r && keys.every((x) => hits(r.mods).has(x))) ok++; }
+        putr[id] = ok / 2000;
+      }
+      return putr[id];
+    };
     /** alle anwendbaren Aktionen in Zustand s: [{id, out:[{s,p}]}] */
     function actionsOf(s) {
       if (s.c) return [];
       const one = [{ s, p: 1 }], A = [], push = (id, out) => { if (out && out.length) A.push({ id, out }); };
       const n = total(s);
-      if (C.hasVaal && JE.length === 1 && Gx.every((j) => s.st[j] === 1)) push('vaal', vaal(s));
+      if (C.hasVaal && JE.length === 1 && Gx.every((j) => s.st[j] === 1)) { push('vaal', vaal(s)); push('vaalc', vaal(s, true)); }
       if (s.r === 2 && !s.d && kind) for (const [k, , lim] of BONES) {
         if ((kind === 'Cranium' && k !== 'p') || (lim.max && C.ilvl > lim.max)) continue;
         const ml = lim.min || 0;
@@ -1090,6 +1256,24 @@
         push(`des${k}d`, desecrate(s, ml, 2, '', false));
         push(`des${k}e`, desecrate(s, ml, 0, '', true));
         for (const l of lords) push(`des${k}${l[0]}`, desecrate(s, ml, 0, l, false));
+      }
+      if (s.r === 2 && !s.d && kind === 'Collarbone' && actById('desx')) {
+        push('desx', desecrate(s, 0, 0, '', false, true)); push('desxs', desecrate(s, 0, 1, '', false, true));
+        push('desxd', desecrate(s, 0, 2, '', false, true)); push('desxe', desecrate(s, 0, 0, '', true, true));
+      }
+      // Putrefaction: ersetzt alle Mods → Ergebnis hängt nicht vom bisherigen Item ab: fertig oder verloren (corrupted)
+      if (s.r === 2 && !s.d && !s.f && !JE.length && kind) for (const id of ['desgp', 'despp', 'desap', 'desxp']) {
+        if (!actById(id)) continue;
+        const p = putrP(id);
+        if (p > 0) push(id, [{ s: GOAL, p }, ...(p < 1 ? [{ s: DEAD, p: 1 - p }] : [])]);
+      }
+      // Fracturing: ein Mod wird fest – fertiger Ziel-Mod (gut), falsche Stufe eines Ziels (Ziel unerreichbar) oder unerwünschter Mod
+      if (s.r === 2 && !s.f && n >= 4) {
+        const h1 = s.st.filter((v, j) => v === 1 && G[j].gen <= 2).length, h2 = s.st.filter((v, j) => v === 2 && G[j].gen <= 2).length, out = [];
+        if (h1) out.push({ s: { ...s, f: 't' }, p: h1 / n });
+        if (h2) out.push({ s: DEAD, p: h2 / n });
+        for (const gen of [1, 2]) if (s.b[gen]) out.push({ s: { ...s, f: 'b' + gen }, p: s.b[gen] / n });
+        push('frac', merge(out));
       }
       if (s.r && s.d && s.d[0] === 'b') push('annl', [{ s: { ...withBad(s, +s.d[1], -1, s.r), d: '' }, p: 1 }]);
       if (s.r === 0) {
@@ -1103,6 +1287,7 @@
         if (n < 2) for (const k of [0, 1, 2]) push(`aug${k}`, add(one, 1, LV.t[k], 0, true));
         for (const k of [0, 1, 2]) push(`reg${k}`, add(one, 2, LV.r[k], 0, true));
         push('reg0s', add(one, 2, 0, 1, true)); push('reg0d', add(one, 2, 0, 2, true));
+        if (n && !s.b[1] && !s.b[2]) { const tb = homogTab(s); if (tb) push('reg0h', add(one, 2, 0, 0, true, tb)); }
         for (const x of ess) if (!x.e.perfect && !s.st[x.j] && occ(s, G[x.j].gen) < CAP)
           push(`ess${x.n}`, [{ s: withSt(s, x.j, x.e.tier.tier <= C.targets[G[x.j].key] ? 1 : 2, 2), p: 1 }]);
         if (n) push('ann', remove(one, 0));
@@ -1112,16 +1297,20 @@
           if (n < 2 * CAP) { push(`exa${k}`, add(one, 2, LV.r[k], 0, true)); push(`exa${k}s`, add(one, 2, LV.r[k], 1, true)); push(`exa${k}d`, add(one, 2, LV.r[k], 2, true)); }
           if (n < 2 * CAP - 1) { const d = add(one, 2, LV.r[k], 0, true); push(`exa${k}g`, d && add(d, 2, LV.r[k], 0, false)); }
           if (n) for (const [suf, side] of [['', 0], ['s', 1], ['d', 2]]) { const d = remove(one, side); push(`cha${k}${suf}`, d && add(d, 2, LV.r[k], 0, false)); }
+          if (n) { const d = whittle(s); push(`cha${k}w`, d && add(d, 2, LV.r[k], 0, false)); }
         }
+        if (n && n < 2 * CAP && !s.b[1] && !s.b[2]) { const tb = homogTab(s); if (tb) push('exa0h', add(one, 2, 0, 0, true, tb)); }
+        if (n < 2 * CAP && s.q && catTab) { const d = add(one, 2, 0, 0, true, catTab); push('exa0c', d && merge(d.map((o) => ({ s: { ...o.s, q: 0 }, p: o.p })))); }
         if (n) { push('ann', remove(one, 0)); push('anns', remove(one, 1)); push('annd', remove(one, 2)); }
-        for (const x of ess) if (x.e.perfect && n) {
-          const d = remove(one, 0);
-          push(`ess${x.n}`, d && merge(d.map((o) => (!o.s.st[x.j] && occ(o.s, G[x.j].gen) < CAP ? { s: withSt(o.s, x.j, x.e.tier.tier <= C.targets[G[x.j].key] ? 1 : 2, 2), p: o.p } : o))));
+        if (n >= 2) { const d = remove(one, 0); push('ann2', d && remove(d, 0)); }
+        for (const x of ess) if (x.e.perfect && n) for (const [suf, side] of [['', 0], ['s', 1], ['d', 2]]) {   // s/d = Crystallisation-Omen
+          const d = remove(one, side);
+          push(`ess${x.n}${suf}`, d && merge(d.map((o) => (!o.s.st[x.j] && occ(o.s, G[x.j].gen) < CAP ? { s: withSt(o.s, x.j, x.e.tier.tier <= C.targets[G[x.j].key] ? 1 : 2, 2), p: o.p } : o))));
         }
       }
       return A;
     }
-    return { G, key, occ, actionsOf, start: { r: 0, st: G.map(() => 0), b: [0, 0, 0], d: '' } };
+    return { G, key, occ, actionsOf, start: { r: 0, st: G.map(() => 0), b: [0, 0, 0], d: '', f: '', q: C.catal ? 1 : 0 } };
   }
 
   /** Aufbau + Wertiteration in Häppchen; Ergebnis in C.plan */
@@ -1129,6 +1318,7 @@
     if (!Object.keys(C.targets).length) { toast(L('Erst Ziel-Mods im Rechner festlegen.', 'Set target mods in the calculator first.')); return; }
     const f = feasibility();
     if (f && !f.ok) { toast(L('So ist das Ziel nicht möglich – siehe Hinweise.', 'The target is not possible like this – see notes.')); return; }
+    if (Object.keys(C.targets).some((k) => C.groups.find((g) => g.key === k)?.gen === 6)) { toast(L('Verbesserte Verzauberungen (Orb of Sacrifice) rechnet nur der Rechner/Simulator, nicht der Planer.', 'Upgraded enchantments (Orb of Sacrifice) are only handled by the calculator/simulator, not the planner.')); return; }
     simActs();
     const M = planModel(), miss = new Set();
     const baseCost = (+C.sim.baseCost || 0) + runeCost();
@@ -1332,7 +1522,7 @@
   function snapshot(name) {
     return { name, page: C.page, base: C.base, ilvl: C.ilvl, targets: { ...C.targets }, steps: JSON.parse(JSON.stringify(C.sim.steps)),
       runs: C.sim.runs, baseCost: C.sim.baseCost || 0, from: C.sim.from || 'base',
-      item: { r: C.rarity, mods: toPairs(C.mods), ...(C.des != null ? { d: toPairs([C.des])[0] } : {}), ...(C.corrupt ? { c: 1 } : {}) }, ...(C.rune ? { rune: C.rune } : {}) };
+      item: { r: C.rarity, mods: toPairs(C.mods), ...(C.des != null ? { d: toPairs([C.des])[0] } : {}), ...(C.frac != null ? { f: toPairs([C.frac])[0] } : {}), ...(C.corrupt ? { c: 1 } : {}) }, ...(C.rune ? { rune: C.rune } : {}), ...(C.catal ? { catal: C.catal } : {}) };
   }
   /** Prüft einen Ablauf (aus Datei/Code) und gibt eine bereinigte Kopie zurück – oder null */
   function cleanFlow(f) {
@@ -1347,19 +1537,21 @@
       mods: (Array.isArray(f.item?.mods) ? f.item.mods : []).filter((m) => Array.isArray(m) && typeof m[0] === 'string' && Number.isInteger(m[1])).slice(0, 7) };
     const d = f.item?.d;
     if (Array.isArray(d) && typeof d[0] === 'string' && Number.isInteger(d[1])) item.d = [d[0], d[1]];
+    const fx = f.item?.f;
+    if (Array.isArray(fx) && typeof fx[0] === 'string' && Number.isInteger(fx[1])) item.f = [fx[0], fx[1]];
     if (f.item?.c) item.c = 1;
     return { name: String(f.name || L('Ablauf', 'Flow')).slice(0, 80), page: f.page, base: typeof f.base === 'string' ? f.base : null,
       ilvl: Math.max(1, Math.min(100, +f.ilvl || 82)), targets, steps, runs: Math.max(1, Math.min(100000, +f.runs || 1000)),
-      baseCost: Math.max(0, +f.baseCost || 0), from: f.from === 'item' ? 'item' : 'base', item, rune: RUNES[f.rune] ? f.rune : '' };
+      baseCost: Math.max(0, +f.baseCost || 0), from: f.from === 'item' ? 'item' : 'base', item, rune: RUNES[f.rune] ? f.rune : '', catal: CATALYSTS[f.catal] ? f.catal : '' };
   }
   function applyFlow(f, id = null) {
     C.flowId = id;
     C.cat = findCat(f.page).id; C.base = f.base; C.choose = !f.base; C.ilvl = f.ilvl; C.mode = 'sim';
-    C.targets = { ...f.targets }; C.rarity = f.item.r; C.simRes = null; C.open.clear(); C.rune = f.rune || ''; C.plan = null;
+    C.targets = { ...f.targets }; C.rarity = f.item.r; C.simRes = null; C.open.clear(); C.rune = f.rune || ''; C.catal = f.catal || ''; C.plan = null;
     C.sim = { steps: JSON.parse(JSON.stringify(f.steps)), runs: f.runs, baseCost: f.baseCost, from: f.from };
     C.corrupt = !!f.item.c;
-    if (C.page === f.page && C.data) { C.mods = fromPairs(f.item.mods); C.des = f.item.d ? fromPairs([f.item.d])[0] ?? null : null; for (const k of Object.keys(C.targets)) if (!C.groups.some((g) => g.key === k)) delete C.targets[k]; change(); }
-    else { C.mods = []; C.des = null; C.pendingMods = f.item.mods; C.pendingDes = f.item.d || null; loadPage(f.page); }
+    if (C.page === f.page && C.data) { C.mods = fromPairs(f.item.mods); C.des = f.item.d ? fromPairs([f.item.d])[0] ?? null : null; C.frac = f.item.f ? fromPairs([f.item.f])[0] ?? null : null; for (const k of Object.keys(C.targets)) if (!C.groups.some((g) => g.key === k)) delete C.targets[k]; change(); }
+    else { C.mods = []; C.des = null; C.frac = null; C.pendingMods = f.item.mods; C.pendingDes = f.item.d || null; C.pendingFrac = f.item.f || null; loadPage(f.page); }
     navPush();
   }
   const flowCode = (f) => 'POE2S1:' + btoa(unescape(encodeURIComponent(JSON.stringify({ ...f, v: 1 })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -1467,7 +1659,7 @@
   const change = () => { save(); render(); };
   const choosePage = (page) => {
     if (page === C.page && (C.data || C.loading)) return;
-    C.mods = []; C.des = null; C.corrupt = false; C.targets = {}; C.rarity = 'normal'; C.open.clear(); C.simRes = null; C.sim.steps = []; C.flowId = null; C.plan = null; C.rune = ''; loadPage(page);
+    C.mods = []; C.des = null; C.frac = null; C.catal = ''; C.corrupt = false; C.targets = {}; C.rarity = 'normal'; C.open.clear(); C.simRes = null; C.sim.steps = []; C.flowId = null; C.plan = null; C.rune = ''; loadPage(page);
   };
   Object.assign(ACTIONS, {
     'craft-fsave': () => saveFlow(),
@@ -1528,20 +1720,22 @@
       const i = +a.dataset.i;
       C.mods = C.mods.filter((x) => x !== i);
       if (C.des === i) C.des = null;
+      if (C.frac === i) C.frac = null;
       if (T(i).gen > 2) C.corrupt = false;
       change();
     },
+    'craft-frac': (a) => { const i = +a.dataset.i; C.frac = C.frac === i ? null : i; change(); },
     'craft-des': (a) => {
       const i = +a.dataset.i;
       if (C.des != null && C.des !== i && T(C.des).pool === 'desecrated') { toast(L('Das Item hat schon einen Desecrated-Mod.', 'The item already has a desecrated mod.')); return; }
       C.des = C.des === i ? null : i; change();
     },
-    'craft-clear': () => { C.mods = []; C.des = null; C.corrupt = false; C.rarity = 'normal'; change(); },
+    'craft-clear': () => { C.mods = []; C.des = null; C.frac = null; C.corrupt = false; C.rarity = 'normal'; change(); },
     'craft-cleartargets': () => { C.targets = {}; change(); },
     'craft-rarity': (a) => {
       const r = a.dataset.r, [p, s] = sides(C.mods);
       if (p > MAX[r][0] || s > MAX[r][1]) { toast(L('Dafür hat das Item zu viele Mods.', 'The item has too many mods for that.')); return; }
-      C.rarity = r; change();
+      C.rarity = r; if (r !== 'rare') C.frac = null; change();
     },
     'craft-all': () => { C.all = !C.all; render(); },
     'craft-plan': () => {
@@ -1558,7 +1752,7 @@
       $('#cr-ok', m).onclick = () => {
         const r = matchText($('#cr-text', m).value);
         if (!r) { toast(L('Das sieht nicht nach einem Item-Text aus.', 'That doesn’t look like item text.')); return; }
-        C.rarity = r.rarity; C.mods = r.mods; C.des = r.des; C.corrupt = r.corrupt; if (r.ilvl) C.ilvl = r.ilvl; if (r.rune) C.rune = r.rune;
+        C.rarity = r.rarity; C.mods = r.mods; C.des = r.des; C.frac = r.frac; C.corrupt = r.corrupt; if (r.ilvl) C.ilvl = r.ilvl; if (r.rune) C.rune = r.rune;
         closeModal(); change();
         toast(r.unknown.length ? L(`${r.mods.length} Mods erkannt, ${r.unknown.length} nicht (andere Item-Klasse oder deutscher Text?)`, `${r.mods.length} mods recognised, ${r.unknown.length} not (other item class or non-English text?)`) : L(`${r.mods.length} Mods erkannt`, `${r.mods.length} mods recognised`));
       };
@@ -1580,6 +1774,7 @@
     }
     if (k === 'craft-simset') { const f = ev.target.dataset.f; C.sim[f] = f === 'from' ? ev.target.value : Math.max(0, +ev.target.value || 0); change(); }
     if (k === 'craft-corrupt') { C.corrupt = ev.target.checked; if (!C.corrupt) C.mods = C.mods.filter(isEx); change(); }
+    if (k === 'craft-catal') { C.catal = ev.target.value; C.simRes = null; C.plan = null; change(); }
     if (k === 'craft-ilvl') { C.ilvl = Math.max(1, Math.min(100, +ev.target.value || 82)); change(); }
   });
 })();

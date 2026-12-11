@@ -14,7 +14,7 @@ function marketLeague() {
 
 async function loadLeagues() {
   if (MARKET.leagues) return;
-  const r = await fetch('/api/market/leagues');
+  const r = await fetch('api/market/leagues');
   const j = await r.json();
   if (!r.ok) throw new Error(j.error);
   MARKET.leagues = j.leagues; MARKET.types = j.types;
@@ -26,7 +26,7 @@ async function loadPrices(type, force = false) {
   const key = `${marketLeague()}|${type}`;
   const hit = MARKET.cache[key];
   if (hit && !force && Date.now() - hit.at < 15 * 60 * 1000) return hit.data;
-  const r = await fetch(`/api/market?league=${encodeURIComponent(marketLeague())}&type=${type}`);
+  const r = await fetch(`api/market?league=${encodeURIComponent(marketLeague())}&type=${type}`);
   const j = await r.json();
   if (!r.ok) throw new Error(j.error);
   MARKET.cache[key] = { at: Date.now(), data: j };

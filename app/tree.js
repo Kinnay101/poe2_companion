@@ -4,7 +4,7 @@
 const TREE = {
   art: {},
   data: null, error: null, loading: false, nodes: null, adj: null, edges: null, sprites: null,
-  view: null, hover: null, search: '', results: [], resultIdx: -1, planId: null, side: true,
+  view: null, hover: null, search: '', results: [], resultIdx: -1, planId: null, side: !matchMedia('(max-width: 760px)').matches,   // Handy: Seitenleiste zu (verdeckt sonst den Baum)
   sid: new Map(),          // Name im Spiel (z. B. "strength89") → Knoten-ID
   level: null,             // Level-Ansicht: null = ganzer Plan, sonst Stand bei diesem Level
   follow: false,           // Level live aus dem Spielprotokoll übernehmen
@@ -28,7 +28,7 @@ const ART_R = 1411;                 // Radius des Klassenbildes innerhalb des Ri
 async function loadTree(refresh = false) {
   TREE.loading = true; TREE.error = null;
   try {
-    const r = await fetch('/api/tree' + (refresh ? '?refresh=1' : ''));
+    const r = await fetch('api/tree' + (refresh ? '?refresh=1' : ''));
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
     prepareTree(j);
@@ -68,11 +68,11 @@ function prepareTree(data) {
 
 async function loadSprites() {
   const load = async (name) => {
-    const r = await fetch(`/tree-assets/${name}.json`);
+    const r = await fetch(`tree-assets/${name}.json`);
     const meta = r.ok ? await r.json() : null;
     if (!meta?.frames) throw new Error(`${name} fehlt`);
     const img = new Image();
-    img.src = `/tree-assets/${name}.webp`;
+    img.src = `tree-assets/${name}.webp`;
     await img.decode().catch(() => {});
     return { frames: meta.frames, img, scale: parseFloat(meta.meta?.scale) || 1 };
   };
@@ -93,11 +93,11 @@ function artFor(p) {
     TREE.art[cls.art.sheet] = 'loading';
     (async () => {
       try {
-        const r = await fetch(`/tree-assets/${cls.art.sheet}.json`);
+        const r = await fetch(`tree-assets/${cls.art.sheet}.json`);
         if (!r.ok) throw new Error();
         const meta = await r.json();
         const img = new Image();
-        img.src = `/tree-assets/${cls.art.sheet}.webp`;
+        img.src = `tree-assets/${cls.art.sheet}.webp`;
         await img.decode();
         TREE.art[cls.art.sheet] = { frames: meta.frames, img };
       } catch { TREE.art[cls.art.sheet] = 'error'; }
@@ -203,6 +203,65 @@ function connectOrder(p) {
   return [...out, ...rest];
 }
 
+/** Abgeschnittene Teile wieder anbinden statt sie zu löschen (z. B. Build aus einer älteren Liga: Knoten auf dem Weg gibt es nicht mehr).
+ *  Verbindet jede Insel über den kürzesten Weg im aktuellen Baum mit dem Rest. Gibt die Zahl der ergänzten Knoten zurück. */
+function repairPlan(p) {
+  const { start, asc } = roots(p);
+  let added = 0;
+  for (let guard = 0; guard < 80; guard++) {
+    const alloc = new Set(p.nodes), conn = new Set([start, asc].filter(Boolean)), q = [...conn];
+    while (q.length) { const c = q.shift(); for (const nb of TREE.adj.get(c) || []) if (alloc.has(nb) && !conn.has(nb)) { conn.add(nb); q.push(nb); } }
+    const lost = new Set(p.nodes.filter((id) => !conn.has(id)));
+    if (!lost.size) break;
+    const prev = new Map([...conn].map((id) => [id, null])), bq = [...conn];
+    let hit = null;
+    while (bq.length && !hit) {
+      const c = bq.shift();
+      for (const nb of TREE.adj.get(c) || []) {
+        if (prev.has(nb)) continue;
+        const n = TREE.nodes.get(nb);
+        if (!n || !visible(n, p) || n.k === 'start' || (n.k === 'ascStart' && nb !== asc)) continue;
+        prev.set(nb, c);
+        if (lost.has(nb)) { hit = nb; break; }
+        bq.push(nb);
+      }
+    }
+    if (!hit) { p.nodes = p.nodes.filter((id) => conn.has(id)); break; }   // im aktuellen Baum gar nicht erreichbar
+    const path = [];
+    for (let c = prev.get(hit); c && !conn.has(c); c = prev.get(c)) path.push(c);
+    const at = p.nodes.findIndex((id) => lost.has(id));
+    p.nodes.splice(at, 0, ...path.reverse());
+    added += path.length;
+  }
+  return added;
+}
+
+/** Skill-Reihenfolge für Pläne ohne echte Reihenfolge (PoB-Import): immer das nächstgelegene Notable/Keystone zuerst, wie beim Leveln */
+function levelOrder(p) {
+  const { start, asc } = roots(p);
+  const set = new Set(p.nodes), placed = new Set([start, asc].filter(Boolean)), out = [];
+  const big = (id) => ['notable', 'keystone'].includes(TREE.nodes.get(id)?.k);
+  for (;;) {
+    const prev = new Map([...placed].map((id) => [id, null])), q = [...placed];
+    let target = null, first = null;
+    while (q.length && !target) {
+      const c = q.shift();
+      for (const nb of TREE.adj.get(c) || []) {
+        if (!set.has(nb) || prev.has(nb)) continue;
+        prev.set(nb, c); first ||= nb;
+        if (big(nb)) { target = nb; break; }
+        q.push(nb);
+      }
+    }
+    target ||= first;
+    if (!target) break;
+    const path = [];
+    for (let c = target; c && !placed.has(c); c = prev.get(c)) path.push(c);
+    for (const id of path.reverse()) { placed.add(id); out.push(id); }
+  }
+  return [...out, ...p.nodes.filter((id) => !placed.has(id))];
+}
+
 /** Nach einem neuen Baum (z. B. 1.0): Pläne an den aktuellen Stand anpassen und Bescheid geben */
 function adaptPlans() {
   const src = TREE.data.src || TREE.data.fetched;
@@ -213,8 +272,8 @@ function adaptPlans() {
     if (!TREE.data.classes.some((c) => c.idx === p.cls)) p.cls = TREE.data.classes[0].idx;
     if (!planClass(p).asc.some((a) => a.id === p.asc)) p.asc = planClass(p).asc[0]?.id || null;
     p.nodes = p.nodes.filter((id) => TREE.nodes.has(id));
-    if (!p.lv && !p.ws) prune(p);   // importierte Builds nicht beschneiden (Level-Bereiche, Waffensets)
     removed += before - p.nodes.length;
+    repairPlan(p);   // Lücken schließen statt alles Abgeschnittene zu löschen (früher prune: hat importierte Builds aus älteren Ligen geleert)
     const order = connectOrder(p), moved = order.some((id, k) => id !== p.nodes[k]);
     if (moved) p.nodes = order;
     if (moved || before !== p.nodes.length || cls !== p.cls || asc !== p.asc) { changed = true; p.updated = now(); }
@@ -796,6 +855,7 @@ function toggleNode(n) {
 
 function bindCanvas() {
   let drag = null;
+  pinchZoom(canvas, zoomAt, () => { drag = null; });   // Handy: zwei Finger zoomen
   // Mittlere Maustaste: nur ziehen – Edge/Chrome-Autoscroll (Kreuz mit Pfeilen) unterdrücken
   canvas.addEventListener('mousedown', (ev) => { if (ev.button === 1) ev.preventDefault(); });
   canvas.addEventListener('auxclick', (ev) => ev.preventDefault());

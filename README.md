@@ -23,6 +23,16 @@ The app never sends anything to the game and never automates inputs. It only rea
 The app opens in its own window (Edge or Chrome app mode). The language can be changed in
 **Settings** (English / Deutsch).
 
+## Account and phone
+
+Optional: in **Settings → Account & sync** you can create an account. Your entries, builds and atlas
+plans are then synced between your PCs and your phone. The PC app keeps working offline and keeps
+its local file. Everyone has their own account; nobody else sees your data.
+
+The phone version runs in the browser: scan the QR code in **Settings → Account & sync** (or open
+[kinnay101.github.io/poe2_companion](https://kinnay101.github.io/poe2_companion/)), sign in and use
+"Add to Home screen". It has everything except the game log and Build Planner files.
+
 ## Updates
 
 The app checks GitHub for a new version once an hour. If there is one, a small window appears when
@@ -33,7 +43,7 @@ untouched. All changes are listed on the **Patch notes** page.
 
 ## Your data
 
-Everything you enter is stored locally in the `data` folder next to the app (`data/companion.json`,
+Without an account, everything you enter is stored only locally in the `data` folder next to the app (`data/companion.json`,
 images in `data/images`, a daily backup in `data/backups`). Downloaded game data (skill tree, items,
 prices) is cached in `cache` and can be deleted at any time.
 
@@ -44,7 +54,8 @@ Builds, atlas plans and crafting flows can be shared with friends as codes (`POE
 
 Only public data, without any personal information: poe.ninja (prices), poe2db.tw (crafting mods,
 atlas details), RePoE (item data and images), GitHub (official skill tree export, app updates) and
-YouTube (video titles for saved links).
+YouTube (video titles for saved links). With an account: Supabase (stores your synced data and
+images, only for you).
 
 ## Uninstall
 

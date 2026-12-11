@@ -9,7 +9,7 @@
 
   async function load(refresh) {
     try {
-      const res = await fetch(`/api/update${refresh ? '?refresh=1' : ''}`);
+      const res = await fetch(`api/update${refresh ? '?refresh=1' : ''}`);
       UP = await res.json();
       if (UP?.current && window.APP_VERSION !== num(UP.current)) { window.APP_VERSION = num(UP.current); if (typeof D !== 'undefined' && D) renderSidebar?.(); }
     } catch { /* Server weg – egal */ }
@@ -63,7 +63,7 @@
     if (btn) { btn.disabled = true; btn.textContent = L('Wird installiert …', 'Installing …'); }
     else toast(L('Update wird geladen …', 'Downloading update …'));
     try {
-      const res = await fetch('/api/update/install', { method: 'POST' });
+      const res = await fetch('api/update/install', { method: 'POST' });
       const out = await res.json();
       if (!res.ok) throw new Error(out.error || res.status);
     } catch (e) {
@@ -77,7 +77,7 @@
     // warten, bis der neue Server antwortet, dann neu laden
     await new Promise((r) => setTimeout(r, 1500));
     for (let i = 0; i < 40; i++) {
-      try { if ((await fetch('/api/ping')).ok) break; } catch { /* noch nicht da */ }
+      try { if ((await fetch('api/ping')).ok) break; } catch { /* noch nicht da */ }
       await new Promise((r) => setTimeout(r, 500));
     }
     location.reload();
@@ -88,7 +88,7 @@
   ACTIONS['update-notes'] = () => { closeModal(); setView({ type: 'changelog' }); };
   ACTIONS['update-check'] = async () => { await load(true); refreshSection(); render(); toast(statusText()); };
 
-  SETTINGS_SECTIONS.push({ html: () => sectionHtml(), save: () => {} });
+  SETTINGS_SECTIONS.push({ pc: true, html: () => sectionHtml(), save: () => {} });
 
   BRAND_EXTRA.push(() => (UP?.available
     ? `<button class="up-badge" data-action="update-open" title="${L(`Update auf Version ${esc(num(UP.latest))}`, `Update to version ${esc(num(UP.latest))}`)}" aria-label="Update">${icon('download')}</button>`

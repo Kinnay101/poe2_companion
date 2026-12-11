@@ -2,26 +2,15 @@
 
 <!-- Neue Versionen trägt tools/release.py hier oben ein (## X.Y.Z – JJJJ-MM-TT, darunter Punkte mit „- “). -->
 
-## 1.0.1 – 2026-12-11
-
-- Builds: gems as searchable cards with tooltips like in-game (level, cast time, cost, values, quality), unfit supports are marked red and can't be picked
-- Passive and atlas tree shown directly inside a build
-- Trees are view-only until you click Edit, one-line toolbar
-- Passive tree: notable priority strip (hover = tree up to that point, click = zoom to node), smooth level slider, fixed node order
-- Atlas: frames around the areas, Allocate all, choose all options one after another, only one active master
-- Reset asks for confirmation, middle mouse button only drags
-- Settings: league dropdown (poe.ninja), clearer Client.txt status
-- Links open in your default browser, empty trade link opens in your league
-- Entries: click a card's category to open it (Back returns), tag filter bar above the cards
-- Update dialog, update check every hour, patch notes page
-
-## 1.0.0 – 2026-12-10
+## 1.0.0 – 2026-12-11
 
 - First release
-- Links and notes collection with categories, tags, favourites, images and tasks
+- Links and notes collection with categories, tags (filter bar), favourites, images and tasks; atlas plans can be attached to entries
+- Account & sync: sign in once and your entries, builds and atlas plans are the same on all your devices; the PC app keeps working offline
+- Phone version (kinnay101.github.io/poe2_companion): scan the QR code in Settings, sign in, add it to your home screen
 - Game log: zones, level-ups, deaths, whispers and trade requests (read-only, nothing is sent to the game)
 - Currency prices from poe.ninja
-- Skill tree and atlas tree planner, share plans as codes
-- Builds: in-game Build Planner files (import/export), gear and gems
-- Crafting: calculator, planner and simulator incl. essences, omens, runes, desecrated and corrupted mods
-- Install.bat and in-app updates
+- Skill tree and atlas tree planner (view-only until you click Edit, notable priority strip, atlas masters), share plans as codes
+- Builds: import from Path of Building codes, pobb.in or a poe.ninja character link (refresh from poe.ninja with one click or automatically), in-game Build Planner files, gear with runes, gems grouped like Mobalytics with tooltips, passive and atlas tree inside the build, card menu (duplicate, share, move, delete)
+- Crafting: calculator, planner and simulator with essences, omens, runes, catalysts, fracturing, desecrated and corrupted mods (incl. Orb of Sacrifice, Altered Collarbone, Putrefaction)
+- Patch notes with version menu, in-app updates, the window remembers its size and full screen

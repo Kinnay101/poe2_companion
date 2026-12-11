@@ -192,6 +192,14 @@ class Handler(SimpleHTTPRequestHandler):
         arg = lambda k, d="": query.get(k, [d])[0]
         if path.path == "/api/log":
             return self._json(200, LOG.snapshot(int(arg("since", "0") or 0)))
+        if path.path == "/api/pob":
+            # Path-of-Building-Code von einer Teil-Seite holen (pobb.in, pastebin) – nur die Rohdaten, nur feste Adressen
+            try:
+                return self._json(200, {"code": fetch_pob(arg("url"))})
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except Exception as e:
+                return self._json(502, {"error": f"Code konnte nicht geladen werden: {e}"})
         if path.path == "/api/update":
             return self._json(200, UPDATER.status(force=arg("refresh") == "1"))
         if path.path == "/api/market/leagues":
@@ -325,6 +333,14 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(200, {"ok": open_external(url)})
             except (ValueError, KeyError, TypeError, OSError) as e:
                 return self._json(400, {"error": str(e)})
+        if self.path == "/api/window":
+            # Fenstergröße/-zustand merken → beim nächsten Start so öffnen (cache/window.json, pro Rechner)
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                save_window(json.loads(self.rfile.read(min(length, 2048)).decode("utf-8")))
+                return self._json(200, {"ok": True})
+            except (ValueError, KeyError, TypeError, OSError) as e:
+                return self._json(400, {"error": str(e)})
         if self.path.startswith("/api/builds/file?"):
             # Build-Datei in den BuildPlanner-Ordner des Spiels schreiben (PUT → Browser schickt das nie von fremden Seiten)
             name = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("name", [""])[0]
@@ -354,6 +370,75 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(500, {"error": f"Speichern fehlgeschlagen: {e}"})
 
 
+POB_SITES = [
+    (re.compile(r"^https?://(?:www\.)?pobb\.in/(?:u/[A-Za-z0-9_-]+/)?([A-Za-z0-9_-]{4,40})/?$"), "https://pobb.in/{}/raw"),
+    (re.compile(r"^https?://(?:www\.)?pastebin\.com/(?:raw/)?([A-Za-z0-9]{4,20})/?$"), "https://pastebin.com/raw/{}"),
+    (re.compile(r"^https?://(?:www\.)?poe\.ninja/poe2/pob/([A-Za-z0-9_-]{3,40})/?$"), "https://poe.ninja/poe2/pob/raw/{}"),
+]
+# poe.ninja-Charakter: dieselbe Adresse, die Path of Building nimmt (pob2://poeninja/… → poe.ninja/poe2/pob/raw/overview/code?…)
+NINJA_CHAR = re.compile(r"^https?://(?:www\.)?poe\.ninja/poe2/builds/([^/?#]{1,60})/character/([^/?#]{1,80})/([^/?#]{1,80})")
+NINJA_URI = re.compile(r"^pob2:/*poeninja/+overview/code\?(.+)$")
+
+
+UA = {"User-Agent": "PoE2-Companion/1.0 (private tool)"}
+
+
+def ninja_overview(league_url: str) -> str:
+    """Seiten-Name der Liga („runesofaldur“) → Name für die PoB-Adresse („runes-of-aldur“), aus poe.ninjas Liga-Liste."""
+    req = urllib.request.Request("https://poe.ninja/poe2/api/data/build-index-state", headers=UA)
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read(4 * 1024 * 1024).decode("utf-8"))
+    for lg in data.get("leagueBuilds", []):
+        if lg.get("leagueUrl") == league_url:
+            return re.sub(r"[^a-z0-9]+", "-", lg.get("leagueName", "").lower()).strip("-")
+    return ""
+
+
+def ninja_code_url(url: str):
+    """poe.ninja-Charakterlink oder pob2://poeninja-Link → Adresse des PoB-Codes (oder None)."""
+    url = (url or "").strip()
+    m = NINJA_CHAR.match(url)
+    if m:
+        league, account, name = (urllib.parse.unquote(x) for x in m.groups())
+    else:
+        m = NINJA_URI.match(url)
+        if not m:
+            return None
+        q = urllib.parse.parse_qs(m.group(1))
+        league, account, name = (q.get(k, [""])[0] for k in ("overview", "account", "name"))
+    if not (league and account and name) or any(ord(c) < 32 for c in league + account + name):
+        raise ValueError("Unvollständiger poe.ninja-Link")
+    return "https://poe.ninja/poe2/pob/raw/overview/code?" + urllib.parse.urlencode({"account": account, "name": name, "overview": league})
+
+
+def fetch_pob(url: str) -> str:
+    """Rohen PoB-Code laden – nur von festen Adressen (pobb.in, pastebin, poe.ninja), max. 2 MB."""
+    raw = ninja_code_url(url)
+    if raw:
+        try:
+            return _get_text(raw)
+        except urllib.error.HTTPError as e:
+            league = urllib.parse.parse_qs(urllib.parse.urlsplit(raw).query).get("overview", [""])[0]
+            alt = e.code == 404 and ninja_overview(league)
+            if not alt or alt == league:
+                raise ValueError("poe.ninja kennt diesen Charakter nicht (mehr)") from e
+            return _get_text(raw.replace("overview=" + urllib.parse.quote_plus(league), "overview=" + urllib.parse.quote_plus(alt)))
+    if not raw:
+        for rx, tpl in POB_SITES:
+            m = rx.match((url or "").strip())
+            if m:
+                raw = tpl.format(m.group(1))
+                break
+    if not raw:
+        raise ValueError("Nur Links von pobb.in, pastebin.com oder poe.ninja")
+    return _get_text(raw)
+
+
+def _get_text(url: str) -> str:
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=20) as resp:
+        return resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace").strip()
+
+
 def open_external(url: str) -> bool:
     """Nur http(s)-Adressen, ohne Steuerzeichen – im Standardbrowser öffnen."""
     if not isinstance(url, str) or len(url) > 4000 or any(ord(c) < 32 for c in url):
@@ -375,6 +460,31 @@ def server_running() -> bool:
         return False
 
 
+WINDOW_FILE = ROOT / "cache" / "window.json"
+
+
+def save_window(d: dict):
+    mode = d.get("mode") if d.get("mode") in ("normal", "max", "full") else "normal"
+    clamp = lambda v, lo, hi: max(lo, min(hi, int(v)))
+    out = {"mode": mode, "w": clamp(d.get("w", 1440), 480, 10000), "h": clamp(d.get("h", 900), 360, 10000),
+           "x": clamp(d.get("x", 0), -10000, 10000), "y": clamp(d.get("y", 0), -10000, 10000)}
+    WINDOW_FILE.parent.mkdir(exist_ok=True)
+    WINDOW_FILE.write_text(json.dumps(out), encoding="utf-8")
+
+
+def window_args() -> list:
+    """Startgröße wie beim letzten Schließen: maximiert, Vollbild oder Größe + Position."""
+    try:
+        w = json.loads(WINDOW_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ["--window-size=1440,900"]
+    if w.get("mode") == "max":
+        return ["--start-maximized"]
+    if w.get("mode") == "full":
+        return ["--start-fullscreen"]
+    return [f"--window-size={int(w['w'])},{int(w['h'])}", f"--window-position={int(w['x'])},{int(w['y'])}"]
+
+
 def open_window():
     candidates = []
     for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"),
@@ -384,7 +494,7 @@ def open_window():
             candidates.append(Path(base) / "Google/Chrome/Application/chrome.exe")
     for exe in candidates:
         if exe.exists():
-            subprocess.Popen([str(exe), f"--app={URL}", "--window-size=1440,900"])
+            subprocess.Popen([str(exe), f"--app={URL}?win=1", *window_args()])   # ?win=1: nur das App-Fenster merkt sich seine Größe
             return
     webbrowser.open(URL)
 
