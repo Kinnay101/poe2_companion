@@ -27,6 +27,9 @@
 html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
 /* Fenster selbst scrollt nie (auch kein Gummiband-Effekt am Touchpad); nur die Bereiche darin. */
 .sidebar, .content, .modal-backdrop { overscroll-behavior: contain; }
+/* Edge mit „Caret Browsing“ (F7) zeigt sonst überall einen blinkenden Text-Cursor; nur in Eingabefeldern zeigen. */
+body { caret-color: transparent; }
+input, textarea, select, [contenteditable] { caret-color: auto; }
 body {
   font-family: var(--font);
   font-size: 14px;
@@ -998,23 +1001,16 @@ button.card-cat.link:hover { text-decoration: underline; text-underline-offset: 
 
 /* Gems im Build: Karten wie bei Mobalytics */
 .gm-hint { margin: -6px 0 12px; }
-/* Gems: eine Zeile pro Skill (links der Skill, rechts die Supports nebeneinander), nach Art gruppiert */
+/* Gems: eine Karte pro Skill wie bei Mobalytics (oben der Skill, darunter die Supports untereinander), Karten im Raster, nach Art gruppiert */
 .gm-groups { display: grid; gap: 18px; }
 .gm-group-h { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .gm-group-h span { font-size: 11px; padding: 0 7px; border-radius: 10px; background: var(--surface-3); color: var(--text-2); }
-.gm-rows { display: grid; gap: 8px; }
-.gm-row { display: grid; grid-template-columns: 250px 1fr; align-items: stretch; }
-.gm-main { border-right: 1px solid var(--border); display: flex; flex-direction: column; justify-content: center; padding-bottom: 6px; }
-.gm-row .gm-skill { border-bottom: 0; }
-.gm-row .gm-sups { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 8px 10px; }
-.gm-row .gm-sup { width: 205px; }
-.gm-row .gm-pick { width: 205px; margin-top: 0; }
+.gm-rows { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); align-items: stretch; }
+.gm-row { display: flex; flex-direction: column; }
+.gm-main { border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+.gm-row .gm-skill { border-bottom: 0; padding-bottom: 4px; }
+.gm-row .gm-sups { flex: 1; align-content: start; }
 .gm-add { max-width: 520px; }
-@media (max-width: 760px) {
-  .gm-row { grid-template-columns: 1fr; }
-  .gm-main { border-right: 0; border-bottom: 1px solid var(--border); }
-  .gm-row .gm-sup, .gm-row .gm-pick { width: 100%; }
-}
 .gm-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: visible; }
 .gm-skill { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; background: none; border: 0; border-bottom: 1px solid var(--border);
   color: var(--text); font: inherit; text-align: left; cursor: pointer; border-radius: 12px 12px 0 0; }

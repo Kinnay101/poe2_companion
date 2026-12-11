@@ -12,6 +12,6 @@
 - Currency prices from poe.ninja
 - Skill tree page to explore the official passive tree freely (pick tree version, class and ascendancy, click nodes); atlas tree planner with masters; share plans as codes
 - Builds keep the skill tree of their league (e.g. 0.5 next to 1.0) and can be switched to the newest tree with one click
-- Builds: import from Path of Building codes, pobb.in or a poe.ninja character link (refresh from poe.ninja with one click or automatically), in-game Build Planner files, gear with runes, gems grouped like Mobalytics with tooltips, passive and atlas tree inside the build, card menu (duplicate, share, move, delete)
+- Builds: import from Path of Building codes, pobb.in or a poe.ninja character link (refresh from poe.ninja with one click or automatically), in-game Build Planner files, gear with runes, gems as cards like Mobalytics with tooltips (up to 5 supports per skill), passive and atlas tree inside the build, card menu (duplicate, share, move, delete with confirmation)
 - Crafting: calculator, planner and simulator with essences, omens, runes, catalysts, fracturing, desecrated and corrupted mods (incl. Orb of Sacrifice, Altered Collarbone, Putrefaction)
 - Patch notes with version menu, in-app updates, the window remembers its size and full screen; opening the app again brings the open window to the front

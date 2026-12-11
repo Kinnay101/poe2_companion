@@ -24,9 +24,15 @@ BASE_ASSETS = ["skills.json", "skills.webp", "skills-disabled.json", "skills-dis
 EXTRA_ASSETS = ["background", "mastery-effect-active", "mastery-effect-disabled", "jewel-radius"]
 ASSET_NAME = re.compile(r"^[a-z0-9-]+\.(json|webp)$")
 CHECK_EVERY = 6 * 3600   # so oft wird bei GitHub nach einem neuen Stand gefragt
-BUILD_VERSION = 9        # erhöhen, wenn sich compact.json ändert
+BUILD_VERSION = 10       # erhöhen, wenn sich compact.json ändert
 HEADERS = {"User-Agent": "PoE2-Companion/1.0 (private tool)"}
 MARKUP = re.compile(r"\[(?:[^|\]]+\|)?([^\]]+)\]")
+TAGS = re.compile(r"<[a-zA-Z]+>\{([^}]*)\}")   # GGG-Formatierung, z. B. "<underline>{Virtuous Barrier}", "<i>{barya}"
+
+
+def clean(s):
+    """Texte aus dem Export ohne Verweise ([Ziel|Text] → Text) und ohne Formatierung (<tag>{Text} → Text)."""
+    return TAGS.sub(r"\1", MARKUP.sub(r"\1", s))
 
 _lock = threading.Lock()
 
@@ -293,8 +299,8 @@ class SkillTree:
                 kind = "notable"
             else:
                 kind = "normal"
-            node = {"x": round(n["x"], 1), "y": round(n["y"], 1), "k": kind, "n": MARKUP.sub(r"\1", n.get("name") or ""),
-                    "s": [MARKUP.sub(r"\1", s) for s in n.get("stats", [])], "i": n.get("icon") or ""}
+            node = {"x": round(n["x"], 1), "y": round(n["y"], 1), "k": kind, "n": clean(n.get("name") or ""),
+                    "s": [clean(s) for s in n.get("stats", [])], "i": n.get("icon") or ""}
             if n.get("id"):
                 node["sid"] = n["id"]   # Name im Spiel (PassiveSkills-Tabelle), z. B. "strength89" – für Build-Dateien
             if asc:
@@ -305,10 +311,10 @@ class SkillTree:
                 node["attr"] = 1
             if n.get("flavourText"):
                 ft = n["flavourText"]
-                node["f"] = MARKUP.sub(r"\1", "\n".join(ft) if isinstance(ft, list) else ft)
+                node["f"] = clean("\n".join(ft) if isinstance(ft, list) else ft)
             if n.get("isMultipleChoice"):
                 opts = [o for o in raw["nodes"].values() if str(o.get("multipleChoiceParent")) == nid]
-                node["opt"] = [{"n": o.get("name"), "s": [MARKUP.sub(r"\1", s) for s in o.get("stats", [])]} for o in opts]
+                node["opt"] = [{"n": o.get("name"), "s": [clean(s) for s in o.get("stats", [])]} for o in opts]
             nodes[nid] = node
 
         # Aszendenzen ohne eigene Knoten (z. B. Abyssal Lich: nur Abwandlung der Lich, Ersatzknoten fehlen im Export)

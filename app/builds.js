@@ -453,9 +453,10 @@ function skillCard(sk, i) {
       return `<button class="gm-sup c-${s.color} ${s.shown === 2 ? 'lin' : ''} ${fit === false ? 'bad' : ''}" data-action="gem-edit" data-i="${i}" data-j="${j}" data-gem="${esc(su.id)}">
         <span class="gm-ring">${gemImg(s)}</span><span class="gm-name">${esc(s.n)}${su.lv?.length ? `<small class="gm-lv">${esc(lvShort(su.lv))}</small>` : ''}</span>${su.text ? `<span class="gm-dot" title="${esc(su.text)}"></span>` : ''}</button>`;
     }).join('')}
-      ${gemPicker(String(i), L('Support suchen …', 'Search support …'))}</div>
+      ${(sk.supports || []).length < MAX_SUPPORTS ? gemPicker(String(i), L('Support suchen …', 'Search support …')) : ''}</div>
   </div>`;
 }
+const MAX_SUPPORTS = 5;   // mehr Support-Sockel hat ein Skill-Gem im Spiel nicht
 
 const gemPicker = (key, ph) => `<div class="gm-pick"><label class="gm-pick-in">${icon('search')}<input data-pick="${key}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false"></label><div class="gm-drop" hidden></div></div>`;
 
@@ -512,7 +513,11 @@ function bindGemPickers(p) {
         return;
       }
       if (key === 'new') { p.skills = [...(p.skills || []), { id, supports: [] }]; BUILDS.pick = String(p.skills.length - 1); }
-      else { const s = sk(); s.supports = [...(s.supports || []), { id }]; BUILDS.pick = key; }
+      else {
+        const s = sk();
+        if ((s.supports || []).length >= MAX_SUPPORTS) return;
+        s.supports = [...(s.supports || []), { id }]; BUILDS.pick = key;
+      }
       p.updated = now(); persist(); renderBuilds();
     };
     input.addEventListener('focus', show);
@@ -776,6 +781,8 @@ Object.assign(ACTIONS, {
   'build-delete': (a) => {
     const p = D.trees.find((t) => t.id === a?.dataset?.id) || curBuild();
     if (!p) return;
-    undoable(L(`„${p.name}“ gelöscht`, `“${p.name}” deleted`), () => { D.trees = D.trees.filter((t) => t.id !== p.id); if (view.id === p.id) view = { type: 'builds' }; if (TREE.planId === p.id) TREE.planId = null; });
+    askConfirm({ title: L(`Build „${p.name}“ löschen?`, `Delete build “${p.name}”?`), ok: L('Löschen', 'Delete'),
+      text: L('Baum, Gems, Ausrüstung und Notizen dieses Builds werden entfernt.', 'Its tree, gems, gear and notes will be removed.') },
+    () => undoable(L(`„${p.name}“ gelöscht`, `“${p.name}” deleted`), () => { D.trees = D.trees.filter((t) => t.id !== p.id); if (view.id === p.id) view = { type: 'builds' }; if (TREE.planId === p.id) TREE.planId = null; }));
   },
 });
