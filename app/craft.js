@@ -462,7 +462,9 @@
       <button class="btn btn-sm" data-action="craft-paste">${icon('download')}${L('Item-Text einfügen', 'Paste item text')}</button>`;
     let body;
     if (C.error) body = emptyBox(L('Mod-Daten konnten nicht geladen werden', 'Could not load mod data'), esc(C.error), false);
-    else if (!C.page || !C.base || C.choose) body = selector();
+    // Gruppe gewechselt, aber noch keine neue Klasse/Basis gewählt (auch nach Neuladen: „choose“ wird nicht gespeichert)
+    // → nur die Auswahl zeigen, nicht die Mods des alten Items unter der neuen Gruppe
+    else if (!C.page || !C.base || C.choose || (C.cat && findCat(C.page)?.id !== C.cat)) body = selector();
     else if (C.loading || !C.data) body = selector() + `<div class="loading-box"><span class="spinner"></span>${L('Lade Mods von poe2db …', 'Loading mods from poe2db …')}</div>`;
     else if (C.mode === 'sim') body = selector() + simView();
     else if (C.mode === 'plan') body = selector() + planView();

@@ -10,7 +10,8 @@
 - Phone version (kinnay101.github.io/poe2_companion): scan the QR code in Settings, sign in, add it to your home screen
 - Game log: zones, level-ups, deaths, whispers and trade requests (read-only, nothing is sent to the game)
 - Currency prices from poe.ninja
-- Skill tree and atlas tree planner (view-only until you click Edit, notable priority strip, atlas masters), share plans as codes
+- Skill tree page to explore the official passive tree freely (pick tree version, class and ascendancy, click nodes); atlas tree planner with masters; share plans as codes
+- Builds keep the skill tree of their league (e.g. 0.5 next to 1.0) and can be switched to the newest tree with one click
 - Builds: import from Path of Building codes, pobb.in or a poe.ninja character link (refresh from poe.ninja with one click or automatically), in-game Build Planner files, gear with runes, gems grouped like Mobalytics with tooltips, passive and atlas tree inside the build, card menu (duplicate, share, move, delete)
 - Crafting: calculator, planner and simulator with essences, omens, runes, catalysts, fracturing, desecrated and corrupted mods (incl. Orb of Sacrifice, Altered Collarbone, Putrefaction)
-- Patch notes with version menu, in-app updates, the window remembers its size and full screen
+- Patch notes with version menu, in-app updates, the window remembers its size and full screen; opening the app again brings the open window to the front

@@ -2,7 +2,8 @@
 
     python tools/build_static.py <ziel-ordner> [--no-craft]
 
-- static/tree.json, tree-assets/ (Passivbaum + Bilder), static/items.json, static/atlas.json + atlas-art/ (alle Atlas-Bilder),
+- static/tree.json (neuester Passivbaum), static/tree-<linie>.json + tree-assets/<linie>/ (die letzten TREE_LINES Baum-Linien
+  mit Bildern – Builds behalten den Baum ihrer Liga), static/tree-versions.json, static/items.json, static/atlas.json + atlas-art/ (alle Atlas-Bilder),
   static/craft/index.json + static/craft/<Seite>.json (Mod-Daten von poe2db), static/market_types.json, static/version.json.
 - Item-Bilder lädt die Handy-Version direkt von RePoE (erlaubt Abrufe von fremden Seiten), Preise und PoB-Codes
   über die Supabase-Funktion „poe2-proxy“ (poe.ninja erlaubt das nicht).
@@ -21,9 +22,11 @@ sys.path.insert(0, str(ROOT))
 from atlastree import AtlasTree  # noqa: E402
 from craftdb import PAGES, CraftDB  # noqa: E402
 from itemdb import ItemDB  # noqa: E402
-from skilltree import SkillTree  # noqa: E402
+from skilltree import SkillTree, line_of, versions  # noqa: E402
 import market  # noqa: E402
 import version  # noqa: E402
+
+TREE_LINES = 3   # so viele Baum-Linien (Ligen) kommen in die Web-Version
 
 
 def main():
@@ -38,14 +41,27 @@ def main():
     (st / "craft").mkdir(parents=True)
     cache = ROOT / "cache"
 
-    # Passivbaum + Bilder
+    # Passivbaum + Bilder: neuester Stand und ältere Linien (Builds aus früheren Ligen)
     tree = SkillTree(cache / "tree")
     (st / "tree.json").write_bytes(tree.data())
-    (out / "tree-assets").mkdir()
-    for f in (cache / "tree").iterdir():
-        if f.is_file() and tree.asset(f.name):
-            shutil.copy2(f, out / "tree-assets" / f.name)
-    print("Baum:", len(list((out / "tree-assets").iterdir())), "Bilder")
+    current = line_of(tree.source().get("label", ""))
+    included = []
+    for v in versions(tree.versions_file)[:TREE_LINES]:
+        t = tree if v["line"] == current else SkillTree(cache / f"tree-{v['line']}", line=v["line"], versions_file=tree.versions_file)
+        try:
+            body = t.data()
+        except Exception as e:   # z. B. sehr altes Export-Format → diese Linie fehlt in der Web-Version
+            print("Baum fehlt:", v["line"], e)
+            continue
+        (st / f"tree-{v['line']}.json").write_bytes(body)
+        dest = out / "tree-assets" / v["line"]
+        dest.mkdir(parents=True)
+        for f in t.dir.iterdir():
+            if f.is_file() and t.asset(f.name):
+                shutil.copy2(f, dest / f.name)
+        included.append({k: v[k] for k in ("line", "label", "date")})
+        print("Baum", v["line"], ":", len(list(dest.iterdir())), "Bilder")
+    (st / "tree-versions.json").write_text(json.dumps({"current": current, "lines": included}), encoding="utf-8")
 
     # Items und Gems
     (st / "items.json").write_bytes(ItemDB(cache / "items").data())

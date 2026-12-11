@@ -547,7 +547,7 @@ button.card-cat.link:hover { text-decoration: underline; text-underline-offset: 
 .tree-bar > * { flex-shrink: 0; } .tree-bar > .tree-search { flex-shrink: 1; }
 .tree-bar .btn { white-space: nowrap; }
 .tree-bar .icon-btn.on { color: var(--gold-2); }
-@media (max-width: 700px) { .tree-bar { flex-wrap: wrap; overflow-x: visible; } .tb-group { flex-wrap: wrap; max-width: 100%; } .tb-group .select { flex: 1 1 140px; min-width: 0; } }
+@media (max-width: 700px) { .tree-bar { flex-wrap: wrap; overflow-x: visible; } .tb-group { flex-wrap: wrap; max-width: 100%; } .tb-group:has(> .select) { width: 100%; flex-wrap: nowrap; } .tb-group .select { flex: 1 1 0; min-width: 0; margin-right: 0; } }
 .tb-points { font-size: 13px; color: var(--text-2); white-space: nowrap; }
 .tb-points b { color: var(--gold-2); }
 .tree-wrap { position: relative; flex: 1; min-height: 0; background: radial-gradient(circle at 50% 50%, #12161c, #08090c 70%); overflow: hidden; }
@@ -989,7 +989,10 @@ button.card-cat.link:hover { text-decoration: underline; text-underline-offset: 
 .pn-ver p { margin: 4px 0; color: var(--text-2); }
 
 /* Seitenleiste unten: Speicherstand + Version/Patch notes */
-.foot-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+/* Passt alles in eine Zeile, bleibt es eine; sonst rutscht „v1.0.0 · Patch notes“ in die zweite Zeile (nie mitten im Text umbrechen) */
+.foot-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: 2px; }
+.foot-row .save-state { white-space: nowrap; }
+.foot-row .cloud-foot { margin-left: auto; }
 .foot-link { background: none; border: 0; color: var(--muted); font: inherit; font-size: 11.5px; padding: 6px 10px; cursor: pointer; border-radius: 6px; white-space: nowrap; }
 .foot-link:hover, .foot-link.on { color: var(--text); background: rgba(255, 255, 255, .05); }
 
@@ -1131,11 +1134,10 @@ button.card-cat.link:hover { text-decoration: underline; text-underline-offset: 
 .cloud-msg { color: var(--text-2); min-height: 1em; }
 .cloud-msg.bad, .cloud-sec .bad { color: var(--danger); }
 .cloud-in { display: flex; flex-direction: column; gap: 2px; }
-.cloud-foot { display: inline-flex; align-items: center; padding: 6px 6px; margin-left: auto; }
+.cloud-foot { display: inline-flex; align-items: center; padding: 6px 5px; }
 .cloud-foot svg { width: 15px; height: 15px; }
 .cloud-foot.bad { color: var(--danger); }
 .cloud-foot.busy svg { animation: pulse 1s infinite; }
-.foot-row .cloud-foot + .foot-link { margin-left: 0; }
 .cloud-qr { display: flex; gap: 14px; align-items: center; margin-top: 6px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-2); }
 .cloud-qr-img { flex: none; width: 116px; height: 116px; border-radius: 8px; overflow: hidden; background: #fff; }
 .cloud-qr-img svg { display: block; width: 100%; height: 100%; }

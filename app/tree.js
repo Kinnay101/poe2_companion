@@ -12,7 +12,17 @@ const TREE = {
   embed: false,            // in der Build-Seite eingebettet: ohne Plan-Auswahl, Plan = dieser Build
   edit: false,             // nur im Bearbeiten-Modus lassen sich Knoten/Klasse ändern (sonst nur ansehen)
   upto: null, uptoId: null, // Notable-Reihenfolge: beim Zeigen nur die Knoten bis zu diesem Notable als geskillt
+  // Baum-Versionen: jede Linie (z. B. „0.5“, „1.0“ = eine Liga/Spielversion) hat eigene Daten. Builds behalten ihre Linie (p.tv).
+  lines: {},               // Linie → {data, nodes, adj, edges, sid, sprites, art, adapted}
+  line: null,              // aktive Linie (TREE.data usw. gehören zu ihr)
+  current: null,           // neueste Linie
+  versions: null,          // [{line, label, date}] neueste zuerst
+  sb: null,                // Seite „Skill Tree“: freier Betrachter, nur im localStorage – kein Build
 };
+const LEGACY_LINE = '0.5';   // Builds von vor den Baum-Versionen (alle mit dem 0.5-Baum angelegt)
+const planLine = (p) => p?.tv || LEGACY_LINE;
+const treeAsset = (name, line = TREE.line) => `tree-assets/${line ? line + '/' : ''}${name}`;
+const lineLabel = (line) => TREE.versions?.find((v) => v.line === line)?.label || line;
 const QUEST_MAX = 24;      // zusätzliche Passivpunkte aus der Kampagne (123 = 99 Level + 24)
 const WS_COLOR = { 1: '#e0645f', 2: '#5b8def' };
 // Juwelen-Radien in Baum-Einheiten (Path of Building: 1000/1150/1300/1500 × 1.2)
@@ -25,24 +35,69 @@ const RING_SCALE = 1470 / 783;      // Welt-Einheiten pro Pixel des Ring-Bildes
 const ART_R = 1411;                 // Radius des Klassenbildes innerhalb des Rings
 
 /* ------------------------------------------------------------ Laden */
-async function loadTree(refresh = false) {
-  TREE.loading = true; TREE.error = null;
+async function loadVersions() {
   try {
-    const r = await fetch('api/tree' + (refresh ? '?refresh=1' : ''));
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error);
-    prepareTree(j);
-    adaptPlans();
-    await loadSprites();
+    const j = await (await fetch('api/tree/versions')).json();
+    TREE.versions = j.lines || [];
+    if (j.current) TREE.current = j.current;
+  } catch { TREE.versions = []; }
+}
+
+const _lineLoads = {};
+/** Daten einer Linie laden (ohne sie aktiv zu machen). line leer = neueste. Gibt die Linie zurück oder wirft. */
+async function fetchLine(line, refresh = false) {
+  if (!refresh && line && TREE.lines[line]) return line;
+  const key = (line || '') + (refresh ? '!' : '');
+  return (_lineLoads[key] ||= (async () => {
+    try {
+      const q = [line && line !== TREE.current ? 'v=' + encodeURIComponent(line) : '', refresh ? 'refresh=1' : ''].filter(Boolean).join('&');
+      const r = await fetch('api/tree' + (q ? '?' + q : ''));
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      const got = j.line || line || TREE.current || '?';
+      if (!line || line === TREE.current) TREE.current = got;
+      const b = prepareTree(j);
+      b.sprites = await loadSprites(got);
+      TREE.lines[got] = b;
+      if (TREE.line === got) useLine(got);   // neu geladene aktive Linie (Aktualisieren)
+      return got;
+    } finally { delete _lineLoads[key]; }
+  })());
+}
+
+/** Linie aktiv machen: TREE.data/nodes/adj/… zeigen auf sie. Beim ersten Mal werden die Pläne dieser Linie angepasst. */
+function useLine(line) {
+  const b = TREE.lines[line];
+  if (!b) return false;
+  if (TREE.line !== line) { TREE.view = null; TREE.hover = null; }
+  Object.assign(TREE, { line, data: b.data, nodes: b.nodes, adj: b.adj, edges: b.edges, sid: b.sid, sprites: b.sprites, art: b.art });
+  if (!b.adapted) { b.adapted = true; adaptPlans(); }
+  return true;
+}
+
+/** Linie laden und aktiv machen. Ohne Angabe: neueste. false = nicht verfügbar (TREE.error sagt warum). */
+async function ensureLine(line) {
+  if (!TREE.versions) await loadVersions();
+  TREE.error = null;
+  try {
+    useLine(await fetchLine(line || TREE.current));
+    return true;
   } catch (err) {
     TREE.error = err.message;
-  } finally {
-    TREE.loading = false;
+    return false;
   }
 }
 
+/** Kompatibel zu früher: neuesten Baum laden (refresh = aktive Linie neu von GitHub) */
+async function loadTree(refresh = false) {
+  TREE.loading = true;
+  try {
+    if (refresh) { TREE.error = null; useLine(await fetchLine(TREE.line || TREE.current, true)); }
+    else await ensureLine(TREE.line || null);
+  } catch (err) { TREE.error = err.message; } finally { TREE.loading = false; }
+}
+
 function prepareTree(data) {
-  TREE.data = data;
   const nodes = new Map();
   // Aszendenz-Bäume liegen im Export am Rand – wir zeigen sie in der Mitte des Baums
   const box = {};
@@ -62,17 +117,17 @@ function prepareTree(data) {
     const o = nodes.get(a).a ? off[nodes.get(a).a] : [0, 0];
     return { a: nodes.get(a), b: nodes.get(b), cx: cx != null ? cx + o[0] : null, cy: cy != null ? cy + o[1] : null };
   });
-  TREE.nodes = nodes; TREE.adj = adj; TREE.edges = edges;
-  TREE.sid = new Map([...nodes.values()].filter((n) => n.sid).map((n) => [n.sid, n.id]));
+  const sid = new Map([...nodes.values()].filter((n) => n.sid).map((n) => [n.sid, n.id]));
+  return { data, nodes, adj, edges, sid, sprites: null, art: {}, adapted: false };
 }
 
-async function loadSprites() {
+async function loadSprites(line) {
   const load = async (name) => {
-    const r = await fetch(`tree-assets/${name}.json`);
+    const r = await fetch(treeAsset(name + '.json', line));
     const meta = r.ok ? await r.json() : null;
     if (!meta?.frames) throw new Error(`${name} fehlt`);
     const img = new Image();
-    img.src = `tree-assets/${name}.webp`;
+    img.src = treeAsset(name + '.webp', line);
     await img.decode().catch(() => {});
     return { frames: meta.frames, img, scale: parseFloat(meta.meta?.scale) || 1 };
   };
@@ -80,8 +135,8 @@ async function loadSprites() {
     const opt = (name) => load(name).catch(() => null);
     const [on, off, frame, ring, bg, mOn, mOff, jr] = await Promise.all([load('skills'), load('skills-disabled'), load('frame'),
       opt('group-background'), opt('background'), opt('mastery-effect-active'), opt('mastery-effect-disabled'), opt('jewel-radius')]);
-    TREE.sprites = { on, off, frame, ring, bg, mOn, mOff, jr, pattern: null };
-  } catch { TREE.sprites = null; /* ohne Icons geht es auch */ }
+    return { on, off, frame, ring, bg, mOn, mOff, jr, pattern: null };
+  } catch { return null; /* ohne Icons geht es auch */ }
 }
 
 /** Klassen-/Aszendenz-Bild: lädt das Bild der Klasse beim ersten Bedarf */
@@ -93,11 +148,11 @@ function artFor(p) {
     TREE.art[cls.art.sheet] = 'loading';
     (async () => {
       try {
-        const r = await fetch(`tree-assets/${cls.art.sheet}.json`);
+        const r = await fetch(treeAsset(cls.art.sheet + '.json'));
         if (!r.ok) throw new Error();
         const meta = await r.json();
         const img = new Image();
-        img.src = `tree-assets/${cls.art.sheet}.webp`;
+        img.src = treeAsset(cls.art.sheet + '.webp');
         await img.decode();
         TREE.art[cls.art.sheet] = { frames: meta.frames, img };
       } catch { TREE.art[cls.art.sheet] = 'error'; }
@@ -142,17 +197,32 @@ function drawCenter(p, startNode) {
 }
 
 /* ------------------------------------------------------------ Pläne */
+/** Im Build eingebettet: dieser Build. Seite „Skill Tree“: der freie Betrachter (kein Build, nur im localStorage). */
 function currentPlan() {
-  let p = D.trees.find((t) => t.id === TREE.planId) || D.trees[0];
-  if (!p) {
-    const c = TREE.data.classes[0];
-    p = { id: uid(), name: L('Mein Build', 'My build'), cls: c.idx, asc: c.asc[0]?.id || null, nodes: [], updated: now() };
-    D.trees.push(p); persist();
-  }
-  TREE.planId = p.id;
-  return p;
+  if (TREE.embed) { const p = D.trees.find((t) => t.id === TREE.planId); if (p) return p; }
+  return sandbox();
 }
-const planClass = (p) => TREE.data.classes.find((c) => c.idx === p.cls) || TREE.data.classes[0];
+function sandbox() {
+  if (!TREE.sb) { try { TREE.sb = JSON.parse(localStorage.getItem('poe2c-treeview') || 'null'); } catch { /* egal */ } }
+  if (!TREE.sb || typeof TREE.sb !== 'object') TREE.sb = {};
+  const sb = TREE.sb;
+  Object.assign(sb, { id: 'sandbox', name: L('Skill Tree', 'Skill tree') });
+  if (!Array.isArray(sb.nodes)) sb.nodes = [];
+  if (!sb.tv) sb.tv = TREE.current || TREE.line;
+  if (TREE.data && sb.tv === TREE.line) {
+    if (!TREE.data.classes.some((c) => c.idx === sb.cls)) { sb.cls = TREE.data.classes[0].idx; sb.asc = null; }
+    if (!planClass(sb).asc.some((a) => a.id === sb.asc)) sb.asc = planClass(sb).asc[0]?.id || null;
+  }
+  return sb;
+}
+/** Änderung speichern: Build → companion.json, freier Betrachter → nur localStorage */
+function savePlan(p) {
+  if (p === TREE.sb) { localStorage.setItem('poe2c-treeview', JSON.stringify({ cls: p.cls, asc: p.asc, nodes: p.nodes, tv: p.tv })); return; }
+  p.updated = now(); persist();
+}
+const canEdit = () => !TREE.embed || TREE.edit;   // Betrachter: immer; Build: nur im Bearbeiten-Modus
+const planData = (p) => (TREE.lines[planLine(p)] || TREE).data;
+const planClass = (p) => { const d = planData(p); return d.classes.find((c) => c.idx === p.cls) || d.classes[0]; };
 function roots(p) {
   const start = [...TREE.nodes.values()].find((n) => n.k === 'start' && n.c?.includes(p.cls));
   const asc = [...TREE.nodes.values()].find((n) => n.k === 'ascStart' && n.a === p.asc);
@@ -262,21 +332,32 @@ function levelOrder(p) {
   return [...out, ...p.nodes.filter((id) => !placed.has(id))];
 }
 
-/** Nach einem neuen Baum (z. B. 1.0): Pläne an den aktuellen Stand anpassen und Bescheid geben */
+/** Plan an den Stand seiner Linie anpassen (Hotfix-Änderungen, oder nach „Auf neuen Baum umstellen“).
+ *  Gibt {removed, added, changed} zurück. Aktiv sein muss die Linie des Plans. */
+function adaptPlan(p) {
+  const before = p.nodes.length, cls = p.cls, asc = p.asc;
+  if (!TREE.data.classes.some((c) => c.idx === p.cls)) p.cls = TREE.data.classes[0].idx;
+  if (!planClass(p).asc.some((a) => a.id === p.asc)) p.asc = planClass(p).asc[0]?.id || null;
+  p.nodes = p.nodes.filter((id) => TREE.nodes.has(id));
+  const removed = before - p.nodes.length;
+  for (const k of ['lv', 'ws', 'notes']) if (p[k]) for (const id of Object.keys(p[k])) if (!TREE.nodes.has(id)) delete p[k][id];
+  const added = repairPlan(p);
+  const order = connectOrder(p), moved = order.some((id, k) => id !== p.nodes[k]);
+  if (moved) p.nodes = order;
+  return { removed, added, changed: moved || removed > 0 || added > 0 || cls !== p.cls || asc !== p.asc };
+}
+
+/** Neuer Stand einer Linie (Hotfix): Pläne dieser Linie anpassen und Bescheid geben. Andere Linien bleiben unberührt. */
 function adaptPlans() {
-  const src = TREE.data.src || TREE.data.fetched;
-  const prev = localStorage.getItem('poe2c.treeSrc');
+  const src = TREE.data.src || TREE.data.fetched, key = 'poe2c.treeSrc.' + TREE.line;
+  const prev = localStorage.getItem(key);
   let removed = 0, changed = false;
+  if (TREE.sb && TREE.sb.tv === TREE.line) { adaptPlan(TREE.sb); savePlan(TREE.sb); }
   for (const p of D.trees) {
-    const before = p.nodes.length, cls = p.cls, asc = p.asc;
-    if (!TREE.data.classes.some((c) => c.idx === p.cls)) p.cls = TREE.data.classes[0].idx;
-    if (!planClass(p).asc.some((a) => a.id === p.asc)) p.asc = planClass(p).asc[0]?.id || null;
-    p.nodes = p.nodes.filter((id) => TREE.nodes.has(id));
-    removed += before - p.nodes.length;
-    repairPlan(p);   // Lücken schließen statt alles Abgeschnittene zu löschen (früher prune: hat importierte Builds aus älteren Ligen geleert)
-    const order = connectOrder(p), moved = order.some((id, k) => id !== p.nodes[k]);
-    if (moved) p.nodes = order;
-    if (moved || before !== p.nodes.length || cls !== p.cls || asc !== p.asc) { changed = true; p.updated = now(); }
+    if (planLine(p) !== TREE.line) continue;
+    const r = adaptPlan(p);   // Lücken schließen statt alles Abgeschnittene zu löschen (früher prune: hat importierte Builds aus älteren Ligen geleert)
+    removed += r.removed;
+    if (r.changed) { changed = true; p.updated = now(); }
   }
   if (changed) persist();
   if (prev && src && prev !== src) {
@@ -286,7 +367,7 @@ function adaptPlans() {
     toast(L(`${removed} Knoten aus deinen Plänen ${removed === 1 ? 'gibt es im aktuellen Baum nicht mehr und wurde' : 'gibt es im aktuellen Baum nicht mehr und wurden'} entfernt.`,
       `${removed} ${removed === 1 ? 'node' : 'nodes'} in your plans no longer ${removed === 1 ? 'exists' : 'exist'} in the current tree and ${removed === 1 ? 'was' : 'were'} removed.`), { ms: 12000 });
   }
-  if (src) localStorage.setItem('poe2c.treeSrc', src);
+  if (src) localStorage.setItem(key, src);
 }
 
 function prune(p) {
@@ -354,7 +435,8 @@ setInterval(() => {
 
 function points(p) {
   let main = 0, asc = 0;
-  for (const id of p.nodes) { if (TREE.nodes.get(id)?.a) asc++; else main++; }
+  const nodes = (TREE.lines[planLine(p)] || TREE).nodes;
+  for (const id of p.nodes) { if (nodes?.get(id)?.a) asc++; else main++; }
   return { main, asc };
 }
 
@@ -381,14 +463,15 @@ const NODE_ICON = new Map();
 /** Symbol eines Knotens als kleines Bild (aus den Sprites des Baums) */
 function nodeIconURL(n) {
   if (!TREE.sprites || !n) return '';
-  if (NODE_ICON.has(n.id)) return NODE_ICON.get(n.id);
+  const ik = TREE.line + ':' + n.id;
+  if (NODE_ICON.has(ik)) return NODE_ICON.get(ik);
   const size = ICON_SIZE[n.k] || ICON_SIZE.normal, px = 64, k = px / (1.5 * size);
   const c = document.createElement('canvas'); c.width = c.height = px;
   const keep = ctx;
   ctx = c.getContext('2d'); ctx.translate(px / 2, px / 2); ctx.scale(k, k);
   try { drawNodeDetailed({ ...n, x: 0, y: 0 }, true, KIND_R[n.k] || 26, false); } finally { ctx = keep; }
   const url = c.toDataURL('image/png');
-  NODE_ICON.set(n.id, url);
+  NODE_ICON.set(ik, url);
   return url;
 }
 
@@ -437,17 +520,11 @@ function treeBar() {
   const bar = $('#tree-bar');
   if (!bar || !TREE.data) return;
   const p = currentPlan(), cls = planClass(p), pts = points(p), st = levelState(p);
-  bar.innerHTML = `${TREE.embed ? '' : `
-    <div class="tb-group">
-      <select class="select" data-change="tree-plan" title="${L('Plan', 'Plan')}">${D.trees.map((t) => `<option value="${t.id}" ${t.id === p.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
-      <button class="icon-btn" data-action="tree-new" title="${L('Neuer Plan', 'New plan')}">${icon('plus')}</button>
-      <button class="icon-btn" data-action="tree-rename" title="${L('Umbenennen', 'Rename')}">${icon('edit')}</button>
-      <button class="icon-btn" data-action="tree-import" title="${L('Importieren (Build-Datei, Spielordner, Code)', 'Import (build file, game folder, code)')}">${icon('download')}</button>
-      <button class="icon-btn" data-action="tree-export" title="${L('Exportieren (ins Spiel, als Datei, als Code)', 'Export (to game, as file, as code)')}">${icon('share')}</button>
-      <button class="icon-btn" data-action="tree-tobuild" title="${L('Build-Seite (Ausrüstung, Gems, Notizen)', 'Build page (equipment, gems, notes)')}">${icon('shield')}</button>
-      <button class="icon-btn" data-action="tree-delete" title="${L('Plan löschen', 'Delete plan')}">${icon('trash')}</button>
-    </div>`}
-    <div class="tb-group">${TREE.edit ? `
+  const lines = TREE.versions?.length ? TREE.versions : [{ line: TREE.line, label: TREE.data.src || TREE.line }];
+  const old = TREE.embed && TREE.current && planLine(p) !== TREE.current;
+  bar.innerHTML = `${TREE.embed ? (old ? `<button class="btn btn-sm tb-line" data-action="tree-convert" title="${esc(L(`Dieser Build nutzt den Baum ${lineLabel(planLine(p))} (seine Liga). Klick: auf den aktuellen Baum ${lineLabel(TREE.current)} umstellen`, `This build uses the ${lineLabel(planLine(p))} tree (its league). Click: switch to the current tree ${lineLabel(TREE.current)}`))}">${icon('tree')}${L('Baum', 'Tree')} ${esc(planLine(p))}</button>` : '') : `
+`}
+    <div class="tb-group">${TREE.embed ? '' : `<select class="select" data-change="tree-line" title="${L('Baum-Version (Liga)', 'Tree version (league)')}">${lines.map((v) => `<option value="${esc(v.line)}" ${v.line === TREE.line ? 'selected' : ''}>${esc(v.label || v.line)}</option>`).join('')}</select>`}${canEdit() ? `
       <select class="select" data-change="tree-class">${TREE.data.classes.map((c) => `<option value="${c.idx}" ${c.idx === p.cls ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
       <select class="select" data-change="tree-asc">${cls.asc.map((a) => `<option value="${a.id}" ${a.id === p.asc ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`
       : `<span class="tb-class">${esc(cls.name)} · <b>${esc(cls.asc.find((a) => a.id === p.asc)?.name || '')}</b></span>`}
@@ -457,8 +534,8 @@ function treeBar() {
     <div class="tb-points">${TREE.level != null
       ? `${L('Level', 'Level')} <b>${TREE.level}</b> · <b>${st.used}</b>/${st.total} ${L('Punkte', 'points')}`
       : `<b>${pts.main}</b> ${L('Punkte', 'points')}`} · <b>${pts.asc}</b>/${ASC_POINTS} ${L('Aszendenz', 'Ascendancy')}</div>
-    ${TREE.edit ? `<button class="icon-btn" data-action="tree-reset" title="${L('Zurücksetzen', 'Reset')}">${icon('refresh')}</button>` : ''}
-    <button class="btn btn-sm ${TREE.edit ? 'btn-primary' : ''}" data-action="tree-edit" title="${TREE.edit ? L('Bearbeiten beenden', 'Stop editing') : L('Knoten, Klasse und Aszendenz ändern', 'Change nodes, class and ascendancy')}">${TREE.edit ? `${icon('check')}${L('Fertig', 'Done')}` : `${icon('edit')}${L('Bearbeiten', 'Edit')}`}</button>
+    ${canEdit() ? `<button class="icon-btn" data-action="tree-reset" title="${L('Zurücksetzen', 'Reset')}">${icon('refresh')}</button>` : ''}
+    ${TREE.embed ? `<button class="btn btn-sm ${TREE.edit ? 'btn-primary' : ''}" data-action="tree-edit" title="${TREE.edit ? L('Bearbeiten beenden', 'Stop editing') : L('Knoten, Klasse und Aszendenz ändern', 'Change nodes, class and ascendancy')}">${TREE.edit ? `${icon('check')}${L('Fertig', 'Done')}` : `${icon('edit')}${L('Bearbeiten', 'Edit')}`}</button>` : ''}
     <button class="icon-btn ${TREE.side ? 'on' : ''}" data-action="tree-side" title="${L('Seitenleiste', 'Sidebar')}">${icon('sidebar')}</button>`;
   const input = $('#tree-search', bar);
   input.addEventListener('input', () => { TREE.search = input.value; runSearch(); });
@@ -513,11 +590,11 @@ function treeSide() {
   side.hidden = !TREE.side;
   if (!TREE.side) return;
   const p = currentPlan(), st = levelState(p), tab = TREE.sideTab;
-  const tabs = [['plan', L('Plan', 'Plan')], ['stats', L('Werte', 'Stats')], ...(TREE.embed ? [] : [['gems', `Gems${p.skills?.length ? ` (${p.skills.length})` : ''}`]])];
+  const tabs = [['plan', TREE.embed ? L('Plan', 'Plan') : L('Level', 'Level')], ['stats', L('Werte', 'Stats')]];
   const scroll = side.scrollTop;
   side.innerHTML = `<div class="ts-head"><div class="seg ts-tabs">${tabs.map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-action="tree-tab" data-tab="${k}">${l}</button>`).join('')}</div>
       <button class="icon-btn" data-action="tree-side" title="${L('Schließen', 'Close')}">${icon('x')}</button></div>
-    ${tab === 'stats' ? sideStats(p, st) : tab === 'gems' && !TREE.embed ? sideGems(p) : sidePlan(p, st)}
+    ${tab === 'stats' ? sideStats(p, st) : sidePlan(p, st)}
     <p class="muted small ts-foot">${L('Datenstand', 'Data')}: ${TREE.data.src ? `${esc(TREE.data.src)} (${esc(TREE.data.srcDate)})` : esc(TREE.data.fetched)} · ${L('prüft automatisch auf neue Stände', 'checks for updates automatically')} · <a href="#" data-action="tree-refresh">${L('Baum aktualisieren', 'Update tree')}</a></p>`;
   side.scrollTop = scroll;
   const slider = $('#ts-level', side);
@@ -558,7 +635,9 @@ function sidePlan(p, st) {
       ${st.next.length ? `<ol class="ts-next">${st.next.map((id) => `<li>${nodeLink(id, (inIv(ivOf(p, id), TREE.level) ? '' : lvText(ivOf(p, id))) + (p.notes?.[id] ? `<div class="muted small">${esc(p.notes[id])}</div>` : ''))}</li>`).join('')}</ol>`
         : `<p class="muted small">${L('Der Plan ist für dieses Level komplett.', 'The plan is complete for this level.')}</p>`}` : ''}
     ${p.gear && Object.keys(p.gear).length ? `<h4>${L('Ausrüstung', 'Equipment')} <a href="#" class="ts-more" data-action="${TREE.embed ? 'build-tab' : 'tree-tobuild'}" data-tab="gear">${L('ansehen', 'view')}</a></h4>${Object.entries(p.gear).filter(([, it]) => !on || inIv(it.lv, TREE.level)).map(([k, it]) => `<div class="ts-slot"><b>${esc(slotLabel(k))}</b>${it.name || it.base ? ` – <span class="r-${it.rarity}">${esc(it.name || it.base)}</span>` : ''}${lvText(it.lv)}${it.note ? `<div class="muted small">${esc(it.note)}</div>` : ''}</div>`).join('')}` : ''}
-    </div>${!p.nodes.length ? `<p class="muted small">${L('Klicke auf Knoten, um sie zu skillen – der kürzeste Weg wird automatisch mitgenommen. Erneuter Klick entfernt sie wieder. Oder importiere eine Build-Datei (Pfeil-Button oben).', 'Click nodes to allocate them – the shortest path is added automatically. Click again to remove. Or import a build file (arrow button above).')}</p>` : ''}`;
+    </div>${!p.nodes.length ? `<p class="muted small">${TREE.embed
+      ? L('Klicke auf „Bearbeiten“ und dann auf Knoten, um sie zu skillen – der kürzeste Weg wird automatisch mitgenommen. Erneuter Klick entfernt sie wieder.', 'Click “Edit”, then click nodes to allocate them – the shortest path is added automatically. Click again to remove.')
+      : L('Zum Ausprobieren: Klasse wählen und auf Knoten klicken – der kürzeste Weg wird mitgenommen. Wird nicht als Build gespeichert; Builds legst du auf der Seite „Builds“ an.', 'To try things out: pick a class and click nodes – the shortest path is added. Not saved as a build; create builds on the “Builds” page.')}</p>` : ''}`;
 }
 
 function sideStats(p, st) {
@@ -629,7 +708,7 @@ function paint() {
   const isOn = (id) => alloc.has(id) || id === start || id === asc;
   const planned = (id) => st.later.has(id);
   const nextIdx = new Map(st.next.map((id, i) => [id, i + 1]));
-  const preview = new Set(TREE.edit && TREE.hover ? shortestPath(p, TREE.hover) || [] : []);
+  const preview = new Set(canEdit() && TREE.hover ? shortestPath(p, TREE.hover) || [] : []);
   const hits = new Set(TREE.results);
   if (TREE.uptoId) hits.add(TREE.uptoId);
 
@@ -828,7 +907,7 @@ function showTip(n, mx, my) {
     ${n.k === 'jewel' && !n.a ? `<div class="tt-kind">${L('Kreise: Radius kleiner, mittlerer, großer und sehr großer Juwelen', 'Circles: small, medium, large and very large jewel radius')}</div>` : ''}
     ${p.notes?.[n.id] ? `<div class="tt-note">${esc(p.notes[n.id])}</div>` : ''}
     ${p.lv?.[n.id] || p.ws?.[n.id] ? `<div class="tt-kind">${p.lv?.[n.id] ? `${L('Level', 'Level')}${lvText(p.lv[n.id])}` : ''}${p.ws?.[n.id] ? ` · ${L('Waffenset', 'Weapon set')} ${p.ws[n.id]}` : ''}</div>` : ''}
-    <div class="tt-hint">${n.k === 'ascStart' ? '' : !TREE.edit ? L('Zum Ändern oben auf „Bearbeiten“ klicken', 'Click “Edit” above to make changes') : alloc ? L('Klick: entfernen', 'Click: remove') : path ? L(`Klick: skillen (+${path.length} ${path.length === 1 ? 'Punkt' : 'Punkte'})`, `Click: allocate (+${path.length} ${path.length === 1 ? 'point' : 'points'})`) : L('Nicht erreichbar', 'Not reachable')}</div>`;
+    <div class="tt-hint">${n.k === 'ascStart' ? '' : !canEdit() ? L('Zum Ändern oben auf „Bearbeiten“ klicken', 'Click “Edit” above to make changes') : alloc ? L('Klick: entfernen', 'Click: remove') : path ? L(`Klick: skillen (+${path.length} ${path.length === 1 ? 'Punkt' : 'Punkte'})`, `Click: allocate (+${path.length} ${path.length === 1 ? 'point' : 'points'})`) : L('Nicht erreichbar', 'Not reachable')}</div>`;
   tip.hidden = false;
   const wrap = $('#tree-wrap').getBoundingClientRect();
   const tw = tip.offsetWidth, th = tip.offsetHeight;
@@ -839,7 +918,7 @@ function showTip(n, mx, my) {
 function toggleNode(n) {
   const p = currentPlan();
   if (n.k === 'ascStart') return;
-  if (!TREE.edit) { toast(L('Nur ansehen – zum Ändern oben auf „Bearbeiten“ klicken.', 'View only – click “Edit” above to make changes.')); return; }
+  if (!canEdit()) { toast(L('Nur ansehen – zum Ändern oben auf „Bearbeiten“ klicken.', 'View only – click “Edit” above to make changes.')); return; }
   if (p.nodes.includes(n.id)) {
     p.nodes = p.nodes.filter((id) => id !== n.id);
     prune(p);
@@ -849,7 +928,7 @@ function toggleNode(n) {
     if (n.a && points(p).asc + path.length > ASC_POINTS) { toast(L(`Maximal ${ASC_POINTS} Aszendenz-Punkte.`, `At most ${ASC_POINTS} ascendancy points.`)); return; }
     p.nodes.push(...path);
   }
-  p.updated = now(); persist();
+  savePlan(p);
   refreshTreeUI();
 }
 
@@ -923,15 +1002,22 @@ function zoomAt(f, mx = canvas.clientWidth / 2, my = canvas.clientHeight / 2) {
 /** opts.embed: in der Build-Seite (ohne Plan-Auswahl; vorher TREE.planId setzen) */
 async function mountTree(el, opts = {}) {
   TREE.embed = !!opts.embed;
+  if (!TREE.embed) TREE.edit = false;
   treeShell(el);
   canvas = $('#tree-canvas', el); ctx = canvas.getContext('2d');
   const msg = $('#tree-msg', el);
-  if (!TREE.data) {
-    msg.innerHTML = `<span class="spinner"></span>${L('Lade den offiziellen Passivbaum … (beim ersten Mal einige Sekunden)', 'Loading the official passive tree … (takes a few seconds the first time)')}`;
-    await loadTree();
-    if (!canvas?.isConnected) return;   // inzwischen woanders hin gewechselt
+  if (!TREE.versions) await loadVersions();
+  const plan = TREE.embed ? D.trees.find((t) => t.id === TREE.planId) : null;
+  const want = plan ? planLine(plan) : (sandbox().tv || TREE.current);
+  if (!TREE.lines[want]) msg.innerHTML = `<span class="spinner"></span>${L(`Lade den offiziellen Passivbaum ${esc(lineLabel(want) || '')} … (beim ersten Mal einige Sekunden)`, `Loading the official passive tree ${esc(lineLabel(want) || '')} … (takes a few seconds the first time)`)}`;
+  let ok = await ensureLine(want);
+  if (!ok && !TREE.embed && want !== TREE.current) { sandbox().tv = TREE.current; ok = await ensureLine(TREE.current); }   // Betrachter: auf den neuesten ausweichen
+  if (!canvas?.isConnected) return;   // inzwischen woanders hin gewechselt
+  if (!ok) {
+    msg.innerHTML = `<b>${L(`Baum ${esc(want || '')} konnte nicht geladen werden`, `Could not load the ${esc(want || '')} tree`)}</b><br>${esc(TREE.error || '')}
+      ${plan && want !== TREE.current && TREE.current ? `<br><br><button class="btn btn-sm" data-action="tree-convert">${L(`Auf den aktuellen Baum ${esc(lineLabel(TREE.current))} umstellen`, `Switch to the current tree ${esc(lineLabel(TREE.current))}`)}</button>` : ''}`;
+    return;
   }
-  if (TREE.error) { msg.innerHTML = `<b>${L('Baum konnte nicht geladen werden', 'Could not load the tree')}</b><br>${esc(TREE.error)}`; return; }
   msg.innerHTML = '';
   bindCanvas(); bindPrio();
   ro = new ResizeObserver(() => draw()); ro.observe(canvas);
@@ -961,27 +1047,37 @@ Object.assign(ACTIONS, {
   'tree-reset': () => {
     const p = currentPlan();
     if (!p.nodes.length) return;
+    if (p === TREE.sb) {   // Betrachter: kein Build, einfach leeren (mit Rückgängig)
+      const before = [...p.nodes];
+      p.nodes = []; savePlan(p); refreshTreeUI();
+      toast(L('Zurückgesetzt', 'Reset'), { label: L('Rückgängig', 'Undo'), fn: () => { p.nodes = before; savePlan(p); refreshTreeUI(); } });
+      return;
+    }
     askConfirm({ title: L('Passivbaum zurücksetzen?', 'Reset passive tree?'), ok: L('Zurücksetzen', 'Reset'),
       text: L(`Alle ${p.nodes.length} geskillten Knoten von „${p.name}“ werden entfernt.`, `All ${p.nodes.length} allocated nodes of “${p.name}” will be removed.`) },
     () => undoable(L('Plan zurückgesetzt', 'Plan reset'), () => { currentPlan().nodes = []; }));
   },
-  'tree-new': () => {
-    const c = TREE.data.classes[0];
-    const p = { id: uid(), name: L(`Build ${D.trees.length + 1}`, `Build ${D.trees.length + 1}`), cls: c.idx, asc: c.asc[0]?.id, nodes: [], created: now(), updated: now() };
-    D.trees.push(p); TREE.planId = p.id; TREE.edit = true; persist(); fitView(); refreshTreeUI();
-  },
-  'tree-rename': () => {
-    const p = currentPlan();
-    const m = openModal(`${modalHead(L('Plan umbenennen', 'Rename plan'))}
-      <div class="modal-body"><label class="field"><span>Name</span><input id="tp-name" value="${esc(p.name)}"></label></div>
-      <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
-      <button class="btn btn-primary" id="tp-save">${L('Speichern', 'Save')}</button></div>`, { small: true, onKey: (ev) => { if (ev.key === 'Enter') save(); } });
-    const save = () => { p.name = $('#tp-name', m).value.trim() || p.name; closeModal(); persist(); treeBar(); };
-    $('#tp-save', m).onclick = save; $('#tp-name', m).select();
-  },
-  'tree-delete': () => {
-    const p = currentPlan();
-    undoable(L(`„${p.name}“ gelöscht`, `“${p.name}” deleted`), () => { D.trees = D.trees.filter((t) => t.id !== p.id); TREE.planId = null; });
+  // Build aus einer älteren Liga auf den aktuellen Baum umstellen (fehlende Knoten raus, Lücken schließen)
+  'tree-convert': () => {
+    const p = TREE.embed && D.trees.find((t) => t.id === TREE.planId);
+    if (!p || !TREE.current || planLine(p) === TREE.current) return;
+    askConfirm({ title: L(`Auf Baum ${lineLabel(TREE.current)} umstellen?`, `Switch to tree ${lineLabel(TREE.current)}?`), ok: L('Umstellen', 'Switch'), danger: false,
+      text: L(`„${p.name}“ nutzt den Baum ${lineLabel(planLine(p))}. Knoten, die es im neuen Baum nicht mehr gibt, fallen weg; Lücken werden über den kürzesten Weg geschlossen. Tipp: vorher im Drei-Punkte-Menü duplizieren, dann bleibt die alte Fassung erhalten.`,
+        `“${p.name}” uses the ${lineLabel(planLine(p))} tree. Nodes that no longer exist are dropped; gaps are closed via the shortest path. Tip: duplicate it first (three-dot menu) to keep the old version.`) },
+    async () => {
+      if (!await ensureLine(TREE.current)) { toast(TREE.error || L('Baum nicht verfügbar', 'Tree not available')); return; }
+      const before = JSON.parse(JSON.stringify(p));
+      p.tv = TREE.current;
+      const r = adaptPlan(p);
+      savePlan(p); fitView(); runSearch(); refreshTreeUI();
+      if (typeof renderBuilds === 'function') renderBuilds();
+      toast(L(`Auf Baum ${lineLabel(TREE.current)} umgestellt.`, `Switched to tree ${lineLabel(TREE.current)}.`)
+        + (r.removed ? L(` ${r.removed} Knoten gibt es nicht mehr.`, ` ${r.removed} nodes no longer exist.`) : '')
+        + (r.added ? L(` ${r.added} Knoten ergänzt.`, ` ${r.added} nodes added.`) : ''), { ms: 9000, label: L('Rückgängig', 'Undo'), fn: async () => {
+        Object.keys(p).forEach((k) => delete p[k]); Object.assign(p, before); savePlan(p);
+        await ensureLine(planLine(p)); fitView(); refreshTreeUI(); if (typeof renderBuilds === 'function') renderBuilds();
+      } });
+    });
   },
   'tree-refresh': async () => {
     toast(L('Lade aktuellen Baum von GitHub …', 'Downloading the latest tree from GitHub …'));
@@ -990,14 +1086,20 @@ Object.assign(ACTIONS, {
   },
 });
 
-document.addEventListener('change', (ev) => {
+document.addEventListener('change', async (ev) => {
   const t = ev.target.dataset?.change;
   if (!t?.startsWith('tree-')) return;
   const p = currentPlan();
-  if (t === 'tree-plan') { TREE.planId = ev.target.value; TREE.follow = false; TREE.edit = false; fitView(); }
-  if (t === 'tree-class') {
-    p.cls = +ev.target.value; p.asc = planClass(p).asc[0]?.id || null; prune(p); persist(); fitView();
+  if (t === 'tree-line') {   // Betrachter: anderen Baum (andere Liga) ansehen
+    const line = ev.target.value;
+    $('#tree-msg') && ($('#tree-msg').innerHTML = `<span class="spinner"></span>${L('Lade Baum …', 'Loading tree …')}`);
+    if (!await ensureLine(line)) { if ($('#tree-msg')) $('#tree-msg').innerHTML = ''; toast(TREE.error || L('Baum nicht verfügbar', 'Tree not available')); ensureLine(p.tv); refreshTreeUI(); return; }
+    if ($('#tree-msg')) $('#tree-msg').innerHTML = '';
+    p.tv = line; sandbox(); adaptPlan(p); savePlan(p); fitView();
   }
-  if (t === 'tree-asc') { p.asc = ev.target.value; prune(p); persist(); }
+  if (t === 'tree-class') {
+    p.cls = +ev.target.value; p.asc = planClass(p).asc[0]?.id || null; prune(p); savePlan(p); fitView();
+  }
+  if (t === 'tree-asc') { p.asc = ev.target.value; prune(p); savePlan(p); }
   runSearch(); refreshTreeUI();
 });

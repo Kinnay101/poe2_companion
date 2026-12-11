@@ -46,7 +46,13 @@
           }
         }
         case 'ping': return ok({ version: CLOUD.user ? await CLOUD.pullVersion() : version });
-        case 'tree': return file('static/tree.json');
+        case 'tree': {   // ältere Baum-Linien (Builds aus früheren Ligen): static/tree-<linie>.json, soweit mitgebaut
+          const v = q.get('v');
+          if (!v) return file('static/tree.json');
+          const r = await file(`static/tree-${encodeURIComponent(v)}.json`);
+          return r.ok ? r : fail(404, L(`Baum ${v} gibt es in der Handy-Version nicht.`, `Tree ${v} is not available in the phone version.`));
+        }
+        case 'tree/versions': return file('static/tree-versions.json');
         case 'items': return file('static/items.json');
         case 'atlas': return file('static/atlas.json');
         case 'craft': return q.get('page') ? file(`static/craft/${encodeURIComponent(q.get('page'))}.json`) : file('static/craft/index.json');

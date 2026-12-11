@@ -33,7 +33,7 @@ from atlastree import AtlasTree
 from craftdb import CraftDB
 import market
 from logwatch import LogWatcher
-from skilltree import SkillTree
+from skilltree import LINE, SkillTree, line_of, versions as tree_versions
 from updater import Updater
 
 ROOT = Path(__file__).resolve().parent
@@ -58,6 +58,20 @@ _last_request = time.time()
 _write_lock = threading.Lock()
 LOG = None  # LogWatcher, wird in main() gestartet
 TREE = SkillTree(ROOT / "cache" / "tree")
+TREE_LINES = {}   # ältere Baum-Linien (z. B. "0.5") für Builds aus früheren Ligen → cache/tree-<linie>/
+
+
+def tree_for(line: str):
+    """Baum einer Linie: leer oder aktuelle Linie = Haupt-Baum, sonst eigener Ordner (erst bei Bedarf geladen)."""
+    if not line:
+        return TREE
+    if not LINE.match(line):
+        raise ValueError("ungültige Baum-Version")
+    if line_of(TREE.source().get("label", "")) == line:
+        return TREE
+    if line not in TREE_LINES:
+        TREE_LINES[line] = SkillTree(ROOT / "cache" / f"tree-{line}", line=line, versions_file=TREE.versions_file)
+    return TREE_LINES[line]
 ITEMS = ItemDB(ROOT / "cache" / "items")
 ATLAS = AtlasTree(ROOT / "cache" / "atlas")
 CRAFT = CraftDB(ROOT / "cache" / "craft")
@@ -216,9 +230,14 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(400, {"error": str(e)})
             except Exception as e:
                 return self._json(502, {"error": f"poe.ninja nicht erreichbar: {e}"})
+        if path.path == "/api/tree/versions":
+            cur = line_of(TREE.source().get("label", ""))
+            return self._json(200, {"current": cur, "lines": [{k: v[k] for k in ("line", "label", "date")} for v in tree_versions(TREE.versions_file)]})
         if path.path == "/api/tree":
             try:
-                return self._bytes(TREE.data(refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
+                return self._bytes(tree_for(arg("v", "")).data(refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
             except Exception as e:
                 return self._json(502, {"error": f"Baum-Daten konnten nicht geladen werden: {e}"})
         if path.path == "/api/items":
@@ -266,7 +285,12 @@ class Handler(SimpleHTTPRequestHandler):
             except (ValueError, OSError):
                 return self._json(404, {"error": "Datei nicht gefunden"})
         if path.path.startswith("/tree-assets/"):
-            file = TREE.asset(path.path[len("/tree-assets/"):])
+            rest = path.path[len("/tree-assets/"):]
+            line, _, name = rest.rpartition("/")   # tree-assets/<linie>/<datei> oder tree-assets/<datei> (aktuell)
+            try:
+                file = tree_for(line).asset(name)
+            except ValueError:
+                file = None
             if not file:
                 return self._json(404, {"error": "not found"})
             return self._bytes(file.read_bytes(), mimetypes.guess_type(file.name)[0] or "application/octet-stream")
@@ -485,6 +509,48 @@ def window_args() -> list:
     return [f"--window-size={int(w['w'])},{int(w['h'])}", f"--window-position={int(w['x'])},{int(w['y'])}"]
 
 
+APP_TITLE = "PoE2 Companion"   # <title> in app/index.html = Titel des App-Fensters (Edge/Chrome im App-Modus)
+
+
+def focus_window() -> bool:
+    """Ist das App-Fenster schon offen, nach vorn holen statt ein zweites zu öffnen. True = gefunden.
+    Sucht ein sichtbares Edge/Chrome-Fenster mit genau dem App-Titel (normale Browser-Tabs heißen „… – Microsoft Edge“).
+    Schickt keine Tastendrücke o. Ä. – nur Fenster wiederherstellen und nach vorn (Windows erlaubt das, weil die
+    Verknüpfung uns gerade gestartet hat; sonst blinkt der Eintrag in der Taskleiste)."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def each(hwnd, _):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, buf, 256)
+            if buf.value != "Chrome_WidgetWin_1":
+                return True
+            user32.GetWindowTextW(hwnd, buf, 256)
+            if buf.value == APP_TITLE:
+                found.append(hwnd)
+                return False
+            return True
+
+        user32.EnumWindows(each, 0)
+        if not found:
+            return False
+        hwnd = found[0]
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)   # SW_RESTORE: aus der Taskleiste zurückholen (maximiert bleibt maximiert)
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
 def open_window():
     candidates = []
     for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"),
@@ -543,7 +609,7 @@ def idle_watchdog(server):
 def main():
     no_window = "--no-window" in sys.argv or "--restart" in sys.argv
     if "--restart" not in sys.argv and server_running():
-        if not no_window:
+        if not no_window and not focus_window():   # schon offen → nur nach vorn holen
             open_window()
         return
     global LOG

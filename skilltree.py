@@ -16,6 +16,7 @@ from pathlib import Path
 
 REPO = "grindinggear/poe2-skilltree-export"
 LATEST_URL = f"https://api.github.com/repos/{REPO}/commits/main"
+COMMITS_URL = f"https://api.github.com/repos/{REPO}/commits?per_page=100"
 RAW_URL = f"https://raw.githubusercontent.com/{REPO}/{{ref}}/{{path}}"
 BASE_ASSETS = ["skills.json", "skills.webp", "skills-disabled.json", "skills-disabled.webp", "frame.json", "frame.webp",
                "group-background.json", "group-background.webp"]
@@ -23,7 +24,7 @@ BASE_ASSETS = ["skills.json", "skills.webp", "skills-disabled.json", "skills-dis
 EXTRA_ASSETS = ["background", "mastery-effect-active", "mastery-effect-disabled", "jewel-radius"]
 ASSET_NAME = re.compile(r"^[a-z0-9-]+\.(json|webp)$")
 CHECK_EVERY = 6 * 3600   # so oft wird bei GitHub nach einem neuen Stand gefragt
-BUILD_VERSION = 7        # erhöhen, wenn sich compact.json ändert
+BUILD_VERSION = 9        # erhöhen, wenn sich compact.json ändert
 HEADERS = {"User-Agent": "PoE2-Companion/1.0 (private tool)"}
 MARKUP = re.compile(r"\[(?:[^|\]]+\|)?([^\]]+)\]")
 
@@ -39,6 +40,50 @@ def _fetch(url: str, timeout=60) -> bytes:
     req = urllib.request.Request(url, headers=HEADERS)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
+
+
+def line_of(label: str):
+    """Baum-Linie aus dem Commit-Text: „0.5.5h“ → „0.5“, „1.0.0 preview“ → „1.0“ (eine Linie = eine Liga/Spielversion)."""
+    m = re.match(r"\s*(\d+)\.(\d+)", label or "")
+    return f"{int(m.group(1))}.{int(m.group(2))}" if m else None
+
+
+LINE = re.compile(r"^\d{1,2}\.\d{1,2}$")
+_versions_lock = threading.Lock()
+
+
+def versions(cache_file: Path, max_age=CHECK_EVERY) -> list:
+    """Alle Baum-Linien des Exports, neueste zuerst: [{line, sha, label, date}] – pro Linie der neueste Commit.
+    Einmal pro max_age bei GitHub nachfragen, sonst (und offline) der gespeicherte Stand."""
+    with _versions_lock:
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+        except Exception:
+            cached = {"checked": 0, "lines": []}
+        if time.time() - cached.get("checked", 0) < max_age and cached.get("lines"):
+            return cached["lines"]
+        try:
+            commits = json.loads(_fetch(COMMITS_URL, timeout=15))
+        except Exception:
+            return cached.get("lines", [])
+        lines, seen = [], set()
+        for c in commits:   # GitHub liefert neueste zuerst
+            label = c["commit"]["message"].splitlines()[0][:40]
+            line = line_of(label)
+            if not line or line in seen:
+                continue
+            seen.add(line)
+            lines.append({"line": line, "sha": c["sha"], "label": label, "date": c["commit"]["committer"]["date"][:10]})
+        if lines:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(json.dumps({"checked": time.time(), "lines": lines}), encoding="utf-8")
+            return lines
+        return cached.get("lines", [])
+
+
+def _real_asc(a: dict) -> bool:
+    """Echte Aszendenz: hat einen Namen und ist kein Platzhalter (0.4-Export: „[DNT-UNUSED] Bait Fisher“ bei den PoE1-Klassen)."""
+    return bool(a.get("name")) and not a["name"].startswith("[DNT")
 
 
 def _edges(raw: dict) -> list:
@@ -62,8 +107,12 @@ def _edges(raw: dict) -> list:
 
 
 class SkillTree:
-    def __init__(self, cache_dir: Path):
+    """line=None: immer der neueste Stand (cache/tree). line="0.5": fest diese Linie (für Builds aus älteren Ligen),
+    folgt nur noch deren Hotfixes."""
+    def __init__(self, cache_dir: Path, line=None, versions_file: Path = None):
         self.dir = cache_dir
+        self.line = line
+        self.versions_file = versions_file or (cache_dir / "versions.json")
         self.compact = self.dir / "compact.json"
         self.source_file = self.dir / "source.json"
         self._checked = False
@@ -91,6 +140,13 @@ class SkillTree:
                     self._update(force=True)
                 elif json.loads(self.compact.read_text(encoding="utf-8")).get("v") != BUILD_VERSION:
                     self._build(self.dir, self.source())
+                if self.line:   # ältere Linie: Hotfixes dieser Liga mitnehmen (höchstens alle 6 Std. nachfragen)
+                    try:
+                        src = self.source()
+                        if time.time() - src.get("checked", 0) >= CHECK_EVERY:
+                            self._update(force=False)
+                    except Exception:
+                        pass
             self._checked = True
             return self.compact.read_bytes()
 
@@ -115,6 +171,9 @@ class SkillTree:
         threading.Thread(target=loop, daemon=True).start()
 
     def _latest(self):
+        if self.line:
+            v = next((v for v in versions(self.versions_file) if v["line"] == self.line), None)
+            return {k: v[k] for k in ("sha", "label", "date")} if v else None
         try:
             j = json.loads(_fetch(LATEST_URL, timeout=15))
             return {"sha": j["sha"], "label": j["commit"]["message"].splitlines()[0][:40],
@@ -126,6 +185,8 @@ class SkillTree:
         src = self.source()
         latest = self._latest()
         if latest is None:
+            if self.line:
+                raise RuntimeError(f"Baum {self.line} ist bei GitHub nicht zu finden (oder offline)")
             if not force:
                 raise RuntimeError("GitHub nicht erreichbar")
             latest = {"sha": "main", "label": "", "date": time.strftime("%Y-%m-%d")}
@@ -162,7 +223,7 @@ class SkillTree:
         # Klassenbilder für jede Klasse, die es im Baum gibt – auch für neue Klassen
         raw = json.loads((stage / "data.json").read_text(encoding="utf-8"))
         for c in raw["classes"]:
-            if not any(a.get("name") for a in c.get("ascendancies", [])):
+            if not any(_real_asc(a) for a in c.get("ascendancies", [])):
                 continue
             for ext in ("json", "webp"):
                 name = f"{art_sheet(c['name'])}.{ext}"
@@ -191,7 +252,7 @@ class SkillTree:
             except (OSError, ValueError, KeyError, StopIteration):
                 pass
             asc = [{"id": a["id"], "name": a["name"], **({"art": f"{key}{i + 1}"} if has_art else {})}
-                   for i, a in enumerate(c.get("ascendancies", [])) if a.get("name")]
+                   for i, a in enumerate(c.get("ascendancies", [])) if _real_asc(a)]
             if not asc:
                 continue  # PoE1-Klassen ohne PoE2-Aszendenzen
             valid_asc.update(a["id"] for a in asc)
@@ -267,7 +328,7 @@ class SkillTree:
                 edge += [round(e["orbitX"], 1), round(e["orbitY"], 1)]
             edges.append(edge)
 
-        out = {"v": BUILD_VERSION, "fetched": src.get("fetched") or time.strftime("%Y-%m-%d"), "src": src.get("label", ""),
+        out = {"v": BUILD_VERSION, "line": self.line or line_of(src.get("label", "")), "fetched": src.get("fetched") or time.strftime("%Y-%m-%d"), "src": src.get("label", ""),
                "srcDate": src.get("date", ""), "classes": classes, "nodes": nodes, "edges": edges,
                "masteries": masteries}
         (folder / "compact.json").write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

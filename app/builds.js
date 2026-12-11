@@ -105,25 +105,26 @@ function findArt(item) {
 }
 
 /* ------------------------------------------------------------ Klassenbild als Porträt */
-async function loadArtMeta(sheet) {
-  if (BUILDS.art[sheet]) return;
-  BUILDS.art[sheet] = 'loading';
+async function loadArtMeta(sheet, line) {
+  const key = `${line}/${sheet}`;
+  if (BUILDS.art[key]) return;
+  BUILDS.art[key] = 'loading';
   try {
-    const j = await (await fetch(`tree-assets/${sheet}.json`)).json();
-    BUILDS.art[sheet] = j;
+    const j = await (await fetch(treeAsset(sheet + '.json', line))).json();
+    BUILDS.art[key] = j;
     if (view.type === 'builds') renderBuilds();
-  } catch { BUILDS.art[sheet] = 'error'; }
+  } catch { BUILDS.art[key] = 'error'; }
 }
 
 function portrait(p, size = 56) {
-  const cls = TREE.data && planClass(p);
-  const sheet = cls?.art?.sheet, meta = sheet && BUILDS.art[sheet];
-  if (sheet && !meta) loadArtMeta(sheet);
+  const cls = TREE.data && planClass(p), line = TREE.lines[planLine(p)] ? planLine(p) : TREE.line;   // Bild aus dem Baum des Builds
+  const sheet = cls?.art?.sheet, meta = sheet && BUILDS.art[`${line}/${sheet}`];
+  if (sheet && !meta) loadArtMeta(sheet, line);
   const key = cls?.asc.find((a) => a.id === p.asc)?.art || cls?.art?.base;
   const f = meta?.frames?.[key]?.frame, total = meta?.meta?.size;
   if (!f || !total) return `<span class="bp-portrait" style="--s:${size}px">${icon('shield')}</span>`;
   const k = size / f.w;
-  return `<span class="bp-portrait" style="--s:${size}px;background-image:url('tree-assets/${sheet}.webp');background-size:${total.w * k}px ${total.h * k}px;background-position:${-f.x * k}px ${-f.y * k}px"></span>`;
+  return `<span class="bp-portrait" style="--s:${size}px;background-image:url('${treeAsset(sheet + '.webp', line)}');background-size:${total.w * k}px ${total.h * k}px;background-position:${-f.x * k}px ${-f.y * k}px"></span>`;
 }
 
 const ascName = (p) => {
@@ -139,7 +140,7 @@ function buildCard(p) {
     ${portrait(p, 64)}
     <div class="bp-card-main">
       <h3>${esc(p.name)}</h3>
-      <div class="muted small">${ascName(p)}${p.meta?.author ? ` · ${L('von', 'by')} ${esc(p.meta.author)}` : ''} · ${L('geändert', 'updated')} ${fmtDate(p.updated)}</div>
+      <div class="muted small">${ascName(p)}${TREE.current && planLine(p) !== TREE.current ? ` · <span class="bp-line" title="${esc(L('Baum der Liga dieses Builds', 'Tree of this build’s league'))}">${L('Baum', 'Tree')} ${esc(planLine(p))}</span>` : ''}${p.meta?.author ? ` · ${L('von', 'by')} ${esc(p.meta.author)}` : ''} · ${L('geändert', 'updated')} ${fmtDate(p.updated)}</div>
       ${gems.length ? `<div class="bp-gems">${gems.map((g) => { const [n, art] = gemInfo(g.id); return art ? `<img src="${artUrl(art)}" alt="" title="${esc(n)}">` : ''; }).join('')}</div>` : ''}
     </div>
     <div class="bp-card-side">
@@ -204,7 +205,7 @@ function buildList() {
   const list = D.trees.filter((p) => (!BUILDS.cls || p.cls === +BUILDS.cls)
     && (!q || [p.name, p.meta?.author, ...(p.tags || [])].some((s) => String(s || '').toLowerCase().includes(q))))
     .sort(listOrder);
-  const classes = TREE.data?.classes || [];
+  const classes = (TREE.lines[TREE.current] || TREE).data?.classes || [];
   return `<div class="page-head"><div><h1>Builds</h1><p>${L('Deine Builds und Guides: Skill Tree, Gems und Ausrüstung an einem Ort.', 'Your builds and guides: skill tree, gems and equipment in one place.')}</p></div>
       <span class="spacer"></span>
       <button class="btn" data-action="tree-import">${icon('download')}${L('Importieren', 'Import')}</button>
@@ -227,7 +228,7 @@ function buildTop(p) {
       <button class="icon-btn" data-action="nav" data-type="builds" title="${L('Zurück', 'Back')}">${icon('left')}</button>
       ${portrait(p, 72)}
       <div class="bp-title"><h1>${esc(p.name)} ${p.fav ? `<span class="bp-favmark">${icon('heart')}</span>` : ''}</h1>
-        <div class="muted">${ascName(p)}${p.meta?.author ? ` · ${L('von', 'by')} ${esc(p.meta.author)}` : ''}${pts ? ` · ${pts.main} ${L('Punkte', 'points')}, ${pts.asc}/${ASC_POINTS} ${L('Aszendenz', 'ascendancy')}` : ''}</div>
+        <div class="muted">${ascName(p)}${TREE.current && planLine(p) !== TREE.current ? ` · <span title="${esc(L('Baum der Liga dieses Builds – umstellen im Reiter „Passivbaum“', 'Tree of this build’s league – switch it in the “Passive tree” tab'))}">${L('Baum', 'Tree')} ${esc(lineLabel(planLine(p)))}</span>` : ''}${p.meta?.author ? ` · ${L('von', 'by')} ${esc(p.meta.author)}` : ''}${pts ? ` · ${pts.main} ${L('Punkte', 'points')}, ${pts.asc}/${ASC_POINTS} ${L('Aszendenz', 'ascendancy')}` : ''}</div>
         ${(p.tags || []).length ? `<div class="bp-tags">${p.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}</div>
       <span class="spacer"></span>
       <button class="icon-btn bp-fav ${p.fav ? 'on' : ''}" data-action="build-fav" data-id="${p.id}" title="${L('Favorit', 'Favourite')}">${icon('heart')}</button>
@@ -631,10 +632,16 @@ function embedMount(p, el) {
 
 /* ------------------------------------------------------------ Seite */
 let buildsEl = null;
+const _lineTried = new Set();
 function renderBuilds() {
   if (!buildsEl || view.type !== 'builds') return;
   const p = view.id && D.trees.find((t) => t.id === view.id);
   if (view.id && !p) { view = { type: 'builds' }; }
+  // Jeder Build zeigt seinen eigenen Baum (Liga) – Übersicht/Notables brauchen dessen Daten
+  if (p && planLine(p) !== TREE.line && BUILDS.tab !== 'tree') {
+    if (TREE.lines[planLine(p)]) useLine(planLine(p));
+    else if (!_lineTried.has(planLine(p))) { _lineTried.add(planLine(p)); ensureLine(planLine(p)).then(() => renderBuilds()); }
+  }
   gemTip(null);
   if (p && BUILDS.tab === 'atlas' && p.atlas && !D.atlas.some((a) => a.id === p.atlas)) delete p.atlas;   // Plan inzwischen gelöscht
   const want = !p ? null : BUILDS.tab === 'tree' ? `tree:${p.id}` : BUILDS.tab === 'atlas' && p.atlas ? `atlas:${p.id}:${p.atlas}` : null;
@@ -668,8 +675,11 @@ PAGES.builds = {
       el.addEventListener('mouseleave', () => gemTip(null));
     }
     el.innerHTML = `<div class="empty"><span class="spinner"></span>${L('Lade …', 'Loading …')}</div>`;
-    await Promise.all([TREE.data ? null : loadTree(), loadItems()]);
+    const open = view.id && D.trees.find((t) => t.id === view.id);
+    await Promise.all([ensureLine(open ? planLine(open) : null), loadItems()]);
     if (view.type === 'builds') renderBuilds();
+    // Bäume der anderen Builds im Hintergrund (Porträts/Klassen der Karten)
+    for (const line of new Set(D.trees.map(planLine))) if (!TREE.lines[line]) fetchLine(line).then(() => { if (view.type === 'builds' && !view.id) renderBuilds(); }, () => {});
   },
   update: () => renderBuilds(),
   unmount: () => { embedUnmount(); gemTip(null); buildsEl = null; },
@@ -725,17 +735,18 @@ Object.assign(ACTIONS, {
     BUILDS.slot = null;
     undoable(L(`${slotLabel(key)} geleert`, `${slotLabel(key)} cleared`), () => { const p = curBuild(); delete p.gear[key]; p.updated = now(); });
   },
-  'build-totree': () => { TREE.planId = view.id; TREE.view = null; setView({ type: 'tree' }); },
+  'build-totree': () => { BUILDS.tab = 'tree'; renderBuilds(); },
   'build-new': async () => {
-    if (!TREE.data) await loadTree();
+    if (!await ensureLine(null)) { toast(TREE.error || L('Baum nicht verfügbar', 'Tree not available')); return; }
     const c = TREE.data.classes[0];
-    const p = { id: uid(), name: L(`Build ${D.trees.length + 1}`, `Build ${D.trees.length + 1}`), cls: c.idx, asc: c.asc[0]?.id || null, nodes: [], created: now(), updated: now() };
+    const p = { id: uid(), name: L(`Build ${D.trees.length + 1}`, `Build ${D.trees.length + 1}`), tv: TREE.line, cls: c.idx, asc: c.asc[0]?.id || null, nodes: [], created: now(), updated: now() };
     D.trees.push(p); persist();
     BUILDS.tab = 'overview'; TREE.edit = true; setView({ type: 'builds', id: p.id });   // neuer Build: Baum gleich bearbeitbar
     ACTIONS['build-edit']();
   },
-  'build-edit': (a) => {
+  'build-edit': async (a) => {
     const p = D.trees.find((t) => t.id === a?.dataset?.id) || curBuild();
+    if (!await ensureLine(planLine(p))) { toast(TREE.error || L('Baum nicht verfügbar', 'Tree not available')); return; }
     const classes = TREE.data.classes;
     const m = openModal(`${modalHead(L('Build bearbeiten', 'Edit build'))}
       <div class="modal-body">

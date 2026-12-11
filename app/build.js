@@ -162,20 +162,34 @@ const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '
 
 /** POE2C2: komprimierte Build-Datei – enthält auch Level-Bereiche, Gems und Ausrüstung */
 async function planCode(p) {
+  await ensureLine(planLine(p));   // Spiel-Namen der Knoten kommen aus dem Baum des Builds
   // Code für den Companion: zusätzlich die komplette Ausrüstung, Notizen und Stichworte (die Datei fürs Spiel bleibt im offiziellen Format)
   const atlas = p.atlas && D.atlas?.find((a) => a.id === p.atlas);
-  const extra = { gear: p.gear, notes: p.notes, tags: p.tags, atlas: atlas && window.ATLAS ? ATLAS.toCode(atlas) : undefined };
+  const extra = { tv: planLine(p), gear: p.gear, notes: p.notes, tags: p.tags, atlas: atlas && window.ATLAS ? ATLAS.toCode(atlas) : undefined };
   return 'POE2C2:' + toB64(await deflate(JSON.stringify({ ...planToBuild(p), companion: extra })));
+}
+/** Baum für einen Import aktiv machen: gewünschte Linie (Liga des Builds), sonst die neueste. Gibt die Linie zurück. */
+async function useImportLine(line) {
+  if (!(line && (!TREE.versions?.length || TREE.versions.some((v) => v.line === line)) && await ensureLine(line))) await ensureLine(null);
+  return TREE.line;
+}
+/** Inhalt einer .build-Datei bzw. eines POE2C2-Codes → Plan (im Baum, mit dem er erstellt wurde) */
+async function fileToPlan(j, file = '') {
+  const tv = await useImportLine(j?.companion?.tv);   // .build-Dateien aus dem Spiel/Mobalytics: kein tv → neuester Baum
+  const res = buildToPlan(j, file);
+  res.plan.tv = tv;
+  return res;
 }
 async function parsePlanCode(code) {
   code = code.trim();
-  if (code.startsWith('POE2C2:')) return buildToPlan(JSON.parse(await inflate(fromB64(code.slice(7)))));
+  if (code.startsWith('POE2C2:')) return fileToPlan(JSON.parse(await inflate(fromB64(code.slice(7)))));
   if (code.startsWith('POE2C1:')) {   // alter Code (nur Knoten)
+    await useImportLine(LEGACY_LINE);
     const j = JSON.parse(decodeURIComponent(escape(atob(code.slice(7).replace(/-/g, '+').replace(/_/g, '/')))));
     const nodes = (j.p || []).map(String).filter((id) => TREE.nodes.has(id));
-    return { plan: { id: uid(), name: j.n || L('Importierter Plan', 'Imported plan'), cls: j.c, asc: j.a, nodes, updated: now() }, unknown: (j.p || []).length - nodes.length };
+    return { plan: { id: uid(), name: j.n || L('Importierter Plan', 'Imported plan'), tv: TREE.line, cls: j.c, asc: j.a, nodes, updated: now() }, unknown: (j.p || []).length - nodes.length };
   }
-  if (code.startsWith('{')) return buildToPlan(JSON.parse(code));   // Inhalt einer .build-Datei
+  if (code.startsWith('{')) return fileToPlan(JSON.parse(code));   // Inhalt einer .build-Datei
   if (/^(https?:\/\/|pob2:)/i.test(code)) {   // pobb.in / pastebin / poe.ninja → Server holt den PoB-Code
     const res = await parsePoB(await fetchPoB(code));
     const ch = ninjaChar(code);
@@ -216,11 +230,11 @@ async function refreshBuild(p) {
   const src = p.meta?.src;
   if (!src?.url || !TREE.nodes) return false;
   const { plan } = await parsePoB(await fetchPoB(src.url));
-  const sig = (x) => JSON.stringify([x.cls, x.asc, [...x.nodes].sort(), x.ws || {}, x.skills || [], x.gear || {}]);
+  const sig = (x) => JSON.stringify([planLine(x), x.cls, x.asc, [...x.nodes].sort(), x.ws || {}, x.skills || [], x.gear || {}]);
   const changed = sig(plan) !== sig(p);
   const lv = +(plan.name.match(/Lv (\d+)/)?.[1] || 0);
   if (changed) {
-    Object.assign(p, { cls: plan.cls, asc: plan.asc, nodes: plan.nodes, skills: plan.skills || [], gear: plan.gear || {} });
+    Object.assign(p, { tv: plan.tv, cls: plan.cls, asc: plan.asc, nodes: plan.nodes, skills: plan.skills || [], gear: plan.gear || {} });
     if (plan.ws) p.ws = plan.ws; else delete p.ws;
     delete p.lv;
     if (src.lv && lv && src.lv !== lv && p.name.includes(`Lv ${src.lv}`)) p.name = p.name.replace(`Lv ${src.lv}`, `Lv ${lv}`);
@@ -245,8 +259,9 @@ async function parsePoB(code) {
   const pick = (list, idx) => list[Math.max(0, (+idx || 1) - 1)] || list[0];
   const build = kids(root, 'Build')[0];
 
-  // Baum: aktive Spec
+  // Baum: aktive Spec – im Baum der Liga, aus der der Build stammt (PoB: treeVersion="0_5" → Linie 0.5)
   const treeEl = kids(root, 'Tree')[0], spec = pick(kids(treeEl, 'Spec'), treeEl?.getAttribute('activeSpec'));
+  const tv = await useImportLine((spec?.getAttribute('treeVersion') || '').replace('_', '.'));
   const raw = (spec?.getAttribute('nodes') || '').split(',').map((x) => x.trim()).filter(Boolean);
   const nodes = raw.filter((id) => TREE.nodes.has(id) && !['start', 'ascStart'].includes(TREE.nodes.get(id).k));   // Startknoten zählen nicht
   const ws = {};
@@ -292,7 +307,7 @@ async function parsePoB(code) {
 
   const lvl = +build?.getAttribute('level') || 0;
   const plan = {
-    id: uid(), name: `${cls.asc.find((a) => a.id === asc)?.name || cls.name}${lvl ? ` · Lv ${lvl}` : ''} (PoB)`,
+    id: uid(), name: `${cls.asc.find((a) => a.id === asc)?.name || cls.name}${lvl ? ` · Lv ${lvl}` : ''} (PoB)`, tv,
     cls: cls.idx, asc, nodes, created: now(), updated: now(),
   };
   if (Object.keys(ws).length) plan.ws = ws;
@@ -343,13 +358,13 @@ function addPlan({ plan, unknown, repaired }) {
   if (plan.atlasCode) { const a = ATLAS.fromCode(plan.atlasCode); (D.atlas ||= []).push(a); plan.atlas = a.id; }
   else if (old?.atlas) plan.atlas = old.atlas;
   delete plan.atlasCode;
-  if (TREE.adj) plan.nodes = connectOrder(plan);   // ältere Codes: Weg rückwärts gespeichert
+  plan.tv ||= TREE.line;
+  if (TREE.adj && planLine(plan) === TREE.line) plan.nodes = connectOrder(plan);   // ältere Codes: Weg rückwärts gespeichert
   if (old) { plan.id = old.id; D.trees[D.trees.indexOf(old)] = plan; } else D.trees.push(plan);
   TREE.planId = plan.id;
   TREE.level = plan.lv ? 1 : null; TREE.follow = false;
   persist(); closeModal();
-  if (view.type === 'tree' && canvas) { fitView(); runSearch(); refreshTreeUI(); }
-  else { BUILDS.tab = 'overview'; setView({ type: 'builds', id: plan.id }); }
+  BUILDS.tab = 'overview'; setView({ type: 'builds', id: plan.id });
   toast(L(`„${plan.name}“ ${old ? 'aktualisiert' : 'importiert'}: ${plan.nodes.length} Knoten${plan.skills ? `, ${plan.skills.length} Gems` : ''}.`,
     `“${plan.name}” ${old ? 'updated' : 'imported'}: ${plan.nodes.length} nodes${plan.skills ? `, ${plan.skills.length} gems` : ''}.`)
     + (unknown ? L(` ${unknown} Knoten passen nicht zum aktuellen Baum (anderer Spielstand?).`, ` ${unknown} nodes don’t match the current tree (different game version?).`) : '')
@@ -360,7 +375,7 @@ async function importFile(file) {
   await loadItems();
   try {
     const text = await file.text();
-    addPlan(buildToPlan(JSON.parse(text), file.name));
+    addPlan(await fileToPlan(JSON.parse(text), file.name));
   } catch (err) {
     toast(err.message && !/JSON/.test(err.message) ? err.message : L('Die Datei konnte nicht gelesen werden – ist es eine .build-Datei?', 'Could not read the file – is it a .build file?'));
   }
@@ -371,7 +386,7 @@ async function importFromGame(name) {
   try {
     const r = await fetch('api/builds/file?name=' + encodeURIComponent(name));
     if (!r.ok) throw new Error((await r.json()).error);
-    addPlan(buildToPlan(await r.json(), name));
+    addPlan(await fileToPlan(await r.json(), name));
   } catch (err) { toast(err.message || L('Import fehlgeschlagen', 'Import failed')); }
 }
 
@@ -418,7 +433,9 @@ async function openImport() {
 }
 
 async function openExport(id) {
-  const p = (typeof id === 'string' && D.trees.find((t) => t.id === id)) || (view.type === 'builds' && view.id ? D.trees.find((t) => t.id === view.id) : currentPlan());
+  const p = (typeof id === 'string' && D.trees.find((t) => t.id === id)) || (view.type === 'builds' && view.id ? D.trees.find((t) => t.id === view.id) : null);
+  if (!p) return;
+  await ensureLine(planLine(p));   // Spiel-Namen der Knoten aus dem Baum des Builds
   let game = null;
   try { game = await (await fetch('api/builds')).json(); } catch { /* egal */ }
   const name = buildFileName(p);
@@ -461,10 +478,10 @@ async function openExport(id) {
 
 Object.assign(ACTIONS, { 'tree-import': openImport, 'tree-export': () => openExport() });
 
-// .build-Datei irgendwo auf die Skill-Tree-Seite ziehen → importieren
+// .build-Datei irgendwo auf die Builds-Seite ziehen → importieren
 window.addEventListener('drop', (ev) => {
   const f = [...(ev.dataTransfer?.files || [])].find((x) => /\.build$/i.test(x.name));
-  if (!f || !['tree', 'builds'].includes(view.type) || !TREE.data) return;
+  if (!f || view.type !== 'builds' || !TREE.data) return;
   ev.preventDefault();
   importFile(f);
 });
