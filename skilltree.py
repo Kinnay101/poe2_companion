@@ -145,7 +145,11 @@ class SkillTree:
         ref = latest["sha"]
         stage = self.dir.parent / (self.dir.name + ".new")
         shutil.rmtree(stage, ignore_errors=True)
-        stage.mkdir(parents=True)
+        # Ordner lässt sich manchmal nicht löschen (OneDrive hält ihn fest) → weiterbenutzen, alte Dateien darin werden überschrieben
+        stage.mkdir(parents=True, exist_ok=True)
+        for old in stage.iterdir():
+            if old.is_file():
+                old.unlink(missing_ok=True)
         (stage / "data.json").write_bytes(_fetch(RAW_URL.format(ref=ref, path="data.json")))
         for name in BASE_ASSETS:
             (stage / name).write_bytes(_fetch(RAW_URL.format(ref=ref, path="assets/" + name)))
