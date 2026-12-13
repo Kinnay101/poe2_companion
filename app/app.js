@@ -965,7 +965,7 @@ function openEditor(entry, files = []) {
     };
     let atlas = $('#f-atlas', m).value, fresh = false;
     if (atlas === '__new') {   // neuer Atlas-Plan, benannt nach dem Eintrag
-      const a = { id: uid(), name: title, nodes: [], updated: now() };
+      const a = { id: uid(), name: title, tv: window.ATLAS?.lineFor(null), nodes: [], updated: now() };
       (D.atlas ||= []).push(a); atlas = a.id; fresh = true;
     }
     if (atlas) out.atlas = atlas; else delete out.atlas;

@@ -29,7 +29,7 @@ from pathlib import Path
 import buildplanner
 import datacheck
 from itemdb import ItemDB
-from atlastree import AtlasTree
+from atlastree import AtlasTree, LINE as ATLAS_LINE
 from craftdb import CraftDB
 import market
 from logwatch import LogWatcher
@@ -74,6 +74,30 @@ def tree_for(line: str):
     return TREE_LINES[line]
 ITEMS = ItemDB(ROOT / "cache" / "items")
 ATLAS = AtlasTree(ROOT / "cache" / "atlas")
+ATLAS_LINES = {}   # ältere Atlas-Linien (Builds aus früheren Ligen) → cache/atlas-<linie>/
+
+
+def atlas_line() -> str:
+    """Linie des aktuellen Atlas (aus dem Cache, sonst aus der Versionsliste)."""
+    try:
+        line = json.loads(ATLAS.file.read_text(encoding="utf-8")).get("line")
+        if line:
+            return line
+    except (OSError, ValueError):
+        pass
+    vs = ATLAS.versions()
+    return vs[0]["line"] if vs else ""
+
+
+def atlas_for(line: str):
+    """Atlas einer Linie: leer oder aktuelle Linie = Haupt-Atlas, sonst eigener Ordner (erst bei Bedarf geladen)."""
+    if not line or line == atlas_line():
+        return ATLAS
+    if not ATLAS_LINE.match(line):
+        raise ValueError("ungültige Atlas-Version")
+    if line not in ATLAS_LINES:
+        ATLAS_LINES[line] = AtlasTree(ROOT / "cache" / f"atlas-{line}", line=line, versions_file=ATLAS.versions_file)
+    return ATLAS_LINES[line]
 CRAFT = CraftDB(ROOT / "cache" / "craft")
 UPDATER = Updater(ROOT)
 SERVER = None  # ThreadingHTTPServer, für den Neustart nach einem Update
@@ -206,6 +230,8 @@ class Handler(SimpleHTTPRequestHandler):
         arg = lambda k, d="": query.get(k, [d])[0]
         if path.path == "/api/log":
             return self._json(200, LOG.snapshot(int(arg("since", "0") or 0)))
+        if path.path == "/api/log/chars":
+            return self._json(200, {"chars": LOG.characters()})
         if path.path == "/api/pob":
             # Path-of-Building-Code von einer Teil-Seite holen (pobb.in, pastebin) – nur die Rohdaten, nur feste Adressen
             try:
@@ -262,9 +288,14 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(400, {"error": "unbekannte Item-Klasse"})
             except Exception as e:
                 return self._json(502, {"error": f"Mod-Daten konnten nicht geladen werden: {e}"})
+        if path.path == "/api/atlas/versions":
+            cur = atlas_line()
+            return self._json(200, {"current": cur, "lines": [{k: v[k] for k in ("line", "game", "date")} for v in ATLAS.versions()]})
         if path.path == "/api/atlas":
             try:
-                return self._bytes(ATLAS.data(refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
+                return self._bytes(atlas_for(arg("v")).data(refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
             except Exception as e:
                 return self._json(502, {"error": f"Atlas-Baum konnte nicht geladen werden: {e}"})
         if path.path.startswith("/atlas-art/"):
@@ -357,6 +388,14 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(200, {"ok": open_external(url)})
             except (ValueError, KeyError, TypeError, OSError) as e:
                 return self._json(400, {"error": str(e)})
+        if self.path == "/api/pob/open":
+            # Path of Building mit dem poe.ninja-Charakter eines Builds öffnen (pob2://poeninja/…), z. B. um Items zu vergleichen
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                url = json.loads(self.rfile.read(min(length, 8192)).decode("utf-8"))["url"]
+                return self._json(200, {"ok": open_pob(url)})
+            except (ValueError, KeyError, TypeError) as e:
+                return self._json(400, {"error": str(e)})
         if self.path == "/api/window":
             # Fenstergröße/-zustand merken → beim nächsten Start so öffnen (cache/window.json, pro Rechner)
             try:
@@ -402,6 +441,26 @@ POB_SITES = [
 # poe.ninja-Charakter: dieselbe Adresse, die Path of Building nimmt (pob2://poeninja/… → poe.ninja/poe2/pob/raw/overview/code?…)
 NINJA_CHAR = re.compile(r"^https?://(?:www\.)?poe\.ninja/poe2/builds/([^/?#]{1,60})/character/([^/?#]{1,80})/([^/?#]{1,80})")
 NINJA_URI = re.compile(r"^pob2:/*poeninja/+overview/code\?(.+)$")
+# Profil-Seite (seit 1.0): poe.ninja/poe2/profile/<account>/<liga>/character/<name>
+NINJA_PROFILE = re.compile(r"^https?://(?:www\.)?poe\.ninja/poe2/profile/([^/?#]{1,80})/([^/?#]{1,60})/character/([^/?#]{1,80})")
+
+
+def ninja_parts(url: str):
+    """poe.ninja-Charakter (Charakterseite, Profilseite oder pob2://poeninja-Link) → (liga, account, name) oder None."""
+    url = (url or "").strip()
+    m = NINJA_CHAR.match(url)
+    if m:
+        league, account, name = (urllib.parse.unquote(x) for x in m.groups())
+    elif (m := NINJA_PROFILE.match(url)):
+        account, league, name = (urllib.parse.unquote(x) for x in m.groups())
+    elif (m := NINJA_URI.match(url)):
+        q = urllib.parse.parse_qs(m.group(1))
+        league, account, name = (q.get(k, [""])[0] for k in ("overview", "account", "name"))
+    else:
+        return None
+    if not (league and account and name) or any(ord(c) < 32 for c in league + account + name):
+        raise ValueError("Incomplete poe.ninja link")
+    return league, account, name
 
 
 UA = {"User-Agent": "PoE2-Companion/1.0 (private tool)"}
@@ -419,33 +478,68 @@ def ninja_overview(league_url: str) -> str:
 
 
 def ninja_code_url(url: str):
-    """poe.ninja-Charakterlink oder pob2://poeninja-Link → Adresse des PoB-Codes (oder None)."""
-    url = (url or "").strip()
-    m = NINJA_CHAR.match(url)
-    if m:
-        league, account, name = (urllib.parse.unquote(x) for x in m.groups())
-    else:
-        m = NINJA_URI.match(url)
-        if not m:
-            return None
-        q = urllib.parse.parse_qs(m.group(1))
-        league, account, name = (q.get(k, [""])[0] for k in ("overview", "account", "name"))
-    if not (league and account and name) or any(ord(c) < 32 for c in league + account + name):
-        raise ValueError("Unvollständiger poe.ninja-Link")
+    """poe.ninja-Charakterlink oder pob2://poeninja-Link → Adresse des PoB-Codes (oder None).
+    Das ist der Stand der Build-Übersicht (Ladder-Schnappschuss, hinkt hinterher) – erst ninja_profile_url() versuchen."""
+    parts = ninja_parts(url)
+    if not parts:
+        return None
+    league, account, name = parts
     return "https://poe.ninja/poe2/pob/raw/overview/code?" + urllib.parse.urlencode({"account": account, "name": name, "overview": league})
+
+
+def ninja_profile_url(url: str):
+    """Profil-Code (seit 1.0, „Live“ – derselbe wie im Feld „Import Code for Path of Building“ auf der Profilseite):
+    poe.ninja/poe2/pob/raw/profile/code/<account>/<liga-seitenname>/<name>. Liga mit Bindestrichen (pob2-Übersichtslink) → None."""
+    parts = ninja_parts(url)
+    if not parts or "-" in parts[0]:
+        return None
+    league, account, name = (urllib.parse.quote(x, safe="") for x in parts)
+    return f"https://poe.ninja/poe2/pob/raw/profile/code/{account}/{league}/{name}"
+
+
+def pob_link(url: str) -> str:
+    """poe.ninja-Charakter → pob2://poeninja-Link, mit dem Path of Building den Charakter direkt lädt (wie der PoB-Knopf auf poe.ninja).
+    Liga als Seiten-Name („conquerorsofwraeclast“) → Profil-Link (Live-Stand, wie auf der Profilseite seit 1.0);
+    Liga mit Bindestrichen (aus einem pob2-Übersichtslink) → Übersichts-Link (Ladder-Schnappschuss)."""
+    parts = ninja_parts(url)
+    if not parts:
+        raise ValueError("Only poe.ninja character links")
+    league, account, name = parts
+    if "-" not in league:
+        return "pob2://poeninja/profile/code/" + "/".join(urllib.parse.quote(x, safe="") for x in (account, league, name))
+    return "pob2://poeninja/overview/code?" + urllib.parse.urlencode({"account": account, "name": name, "overview": league})
+
+
+def open_pob(url: str) -> bool:
+    """Path of Building (PoE2) mit dem poe.ninja-Charakter öffnen – nur feste pob2://poeninja-Adressen."""
+    link = pob_link(url)
+    if not hasattr(os, "startfile"):
+        raise ValueError("Only on Windows")
+    try:
+        os.startfile(link)
+    except OSError as e:
+        raise ValueError("Path of Building (PoE2) is not installed") from e
+    return True
 
 
 def fetch_pob(url: str) -> str:
     """Rohen PoB-Code laden – nur von festen Adressen (pobb.in, pastebin, poe.ninja), max. 2 MB."""
     raw = ninja_code_url(url)
     if raw:
+        live = ninja_profile_url(url)
+        if live:
+            try:
+                return _get_text(live)
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
         try:
             return _get_text(raw)
         except urllib.error.HTTPError as e:
             league = urllib.parse.parse_qs(urllib.parse.urlsplit(raw).query).get("overview", [""])[0]
             alt = e.code == 404 and ninja_overview(league)
             if not alt or alt == league:
-                raise ValueError("poe.ninja kennt diesen Charakter nicht (mehr)") from e
+                raise ValueError("poe.ninja doesn't know this character (any more)") from e
             return _get_text(raw.replace("overview=" + urllib.parse.quote_plus(league), "overview=" + urllib.parse.quote_plus(alt)))
     if not raw:
         for rx, tpl in POB_SITES:
@@ -454,7 +548,7 @@ def fetch_pob(url: str) -> str:
                 raw = tpl.format(m.group(1))
                 break
     if not raw:
-        raise ValueError("Nur Links von pobb.in, pastebin.com oder poe.ninja")
+        raise ValueError("Only links from pobb.in, pastebin.com or poe.ninja")
     return _get_text(raw)
 
 
@@ -615,7 +709,7 @@ def main():
     global LOG
     cleanup_images()
     mimetypes.add_type("image/webp", ".webp")
-    LOG = LogWatcher(DATA_FILE)
+    LOG = LogWatcher(DATA_FILE, ROOT / "cache")
     TREE.start_background_checks()  # neuer Baum von GGG (z. B. zu 1.0) wird automatisch geladen
     global SERVER
     server = SERVER = bind_server()

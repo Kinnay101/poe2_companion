@@ -70,6 +70,11 @@ async function pob(url: string) {
     [league, account, name] = ['overview', 'account', 'name'].map((k) => q.get(k) || '');
   }
   if (league && account && name) {
+    // Profil-Code (seit 1.0, Live-Stand) zuerst; der Übersichts-Code ist ein Ladder-Schnappschuss und hinkt hinterher
+    if (!league.includes('-')) {
+      try { return await getText(`https://poe.ninja/poe2/pob/raw/profile/code/${[account, league, name].map(encodeURIComponent).join('/')}`); }
+      catch (e: any) { if (e.status !== 404) throw e; }
+    }
     const code = (lg: string) => getText(`https://poe.ninja/poe2/pob/raw/overview/code?${new URLSearchParams({ account, name, overview: lg })}`);
     try { return await code(league); } catch (e: any) {
       if (e.status !== 404) throw e;

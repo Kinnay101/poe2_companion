@@ -29,7 +29,8 @@ html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: non
 .sidebar, .content, .modal-backdrop { overscroll-behavior: contain; }
 /* Edge mit „Caret Browsing“ (F7) zeigt sonst überall einen blinkenden Text-Cursor; nur in Eingabefeldern zeigen. */
 body { caret-color: transparent; }
-input, textarea, select, [contenteditable] { caret-color: auto; }
+/* Text-Cursor nur in echten Textfeldern – nicht in Auswahllisten, Häkchen, Knöpfen (Edge-„Caret Browsing“ zeigt ihn sonst dort) */
+input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=button]):not([type=submit]), textarea, [contenteditable] { caret-color: auto; }
 body {
   font-family: var(--font);
   font-size: 14px;
@@ -174,6 +175,10 @@ kbd {
 .seg { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
 .seg button { border: 0; background: transparent; color: var(--muted); height: 28px; padding: 0 10px; border-radius: 7px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 .seg button.on { background: var(--surface-3); color: var(--text); }
+/* Trennlinie zwischen den Knöpfen – gilt für alle Umschalter (.seg) der App; neben dem aktiven Knopf ausgeblendet */
+.seg button { position: relative; }
+.seg button + button::before { content: ''; position: absolute; left: 0; top: 7px; bottom: 7px; width: 1px; background: var(--border); pointer-events: none; }
+.seg button.on::before, .seg button.on + button::before { opacity: 0; }
 .seg svg { width: 15px; height: 15px; }
 
 /* ----------------------------------------------------------------- Kacheln */
@@ -517,6 +522,15 @@ button.card-cat.link:hover { text-decoration: underline; text-underline-offset: 
 .level-chart circle { fill: var(--gold-2); }
 .level-chart text { fill: var(--muted); font-size: 11px; }
 .char-block summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
+.char-older > summary { cursor: pointer; color: var(--text-2); margin: 4px 0 12px; }
+.act-table { width: 100%; border-collapse: collapse; margin: 14px 0 6px; font-size: 13.5px; }
+.act-table th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); font-weight: 600; padding: 4px 8px; border-bottom: 1px solid var(--border-strong); }
+.act-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.act-table tfoot td { font-weight: 700; border-bottom: 0; border-top: 1px solid var(--border-strong); }
+.act-time { position: relative; width: 38%; }
+.act-time span:last-child { position: relative; }
+.act-bar { position: absolute; left: 8px; top: 7px; bottom: 7px; max-width: calc(100% - 16px); border-radius: 4px; background: rgba(214, 168, 78, .22); }
+.act-open { color: var(--gold-2); }
 .lv-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
 .lv-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); }
 
@@ -699,12 +713,26 @@ button.card-cat.link:hover { text-decoration: underline; text-underline-offset: 
 .bp-title h1 { margin: 0; font-family: var(--font-display); font-size: 24px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
 .bp-tags { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
 .bp-tabs { margin-bottom: 18px; }
-.bp-overview { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 24px; }
-.bp-overview h3, .bp-treeinfo h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); margin: 0 0 8px; }
-.bp-notes textarea { width: 100%; min-height: 260px; resize: vertical; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; line-height: 1.5; }
+/* Übersicht: Ausrüstung + Gems links, Notizen/poe.ninja rechts; schmal untereinander */
+.bp-ov { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 30px 28px; align-items: start; }
+.bp-ov-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+/* Notizen: standardmäßig niedrig, wachsen mit dem Text (autoGrow in builds.js), nicht mit dem Abschnitt daneben */
+.bp-ov-side .bp-notes, .bp-ov-main .bp-notes { display: flex; flex-direction: column; }
+.bp-ov h3, .bp-treeinfo h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+.bp-ov > section > h3, .bp-ov-side .bp-notes > h3 { padding-bottom: 8px; border-bottom: 1px solid var(--border); margin-bottom: 14px; }
+.bp-log-side .char-stats { margin: 0; flex-wrap: wrap; gap: 18px 24px; }
+.bp-log-side .field { margin: 0; }
+#bp-log .act-table { margin-top: 0; }
+.bp-count { text-transform: none; font-size: 11px; padding: 0 7px; border-radius: 10px; background: rgba(255, 255, 255, .07); color: var(--text-2); letter-spacing: 0; }
+#bp-gear .bp-gear { justify-content: flex-start; }
+#bp-gear .bp-item-panel { max-width: 560px; }
+@media (min-width: 1500px) { #bp-gear .bp-doll { --u: 54px; } #bp-gear .bp-belt-row .bp-slot { width: 54px; height: 54px; } #bp-gear .bp-belt-row .a-f1, #bp-gear .bp-belt-row .a-f2 { height: 116px; } }
+@media (max-width: 1100px) { .bp-ov { grid-template-columns: minmax(0, 1fr); gap: 18px; } }
+.bp-notes textarea { width: 100%; min-height: 96px; resize: vertical; overflow-y: hidden; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; line-height: 1.5; }
 .bp-desc { white-space: pre-line; color: var(--text-2); }
 .bp-facts { display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
 .bp-facts .btn { justify-content: center; }
+.bp-facts p { margin: 0; }
 .bp-treeinfo { display: grid; gap: 12px; max-width: 760px; }
 .bp-treeinfo .btn { justify-self: start; }
 
@@ -735,7 +763,6 @@ button.card-cat.link:hover { text-decoration: underline; text-underline-offset: 
 .bp-slot.r-magic { border-color: #4b56a8; background: linear-gradient(180deg, #1a1d24, #1d2036); }
 .a-wp { grid-area: wp; } .a-of { grid-area: of; } .a-hm { grid-area: hm; } .a-bd { grid-area: bd; } .a-gl { grid-area: gl; } .a-bt { grid-area: bt; }
 .a-am { grid-area: am; } .a-r1 { grid-area: r1; } .a-r2 { grid-area: r2; } .a-bl { grid-area: bl; }
-.bp-src { margin-top: 14px; text-align: center; }
 .bp-item-panel { flex: 1; min-width: 280px; max-width: 460px; }
 .bp-item { border: 1px solid var(--border-strong); border-radius: 12px; background: #0f1116; overflow: hidden; }
 .bp-item-head { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--border); background: rgba(255, 255, 255, .03); }
@@ -770,7 +797,6 @@ button.card-cat.link:hover { text-decoration: underline; text-underline-offset: 
 .ie-preview .bp-item { margin-top: 6px; }
 .ts-more { font-size: 11px; text-transform: none; letter-spacing: 0; margin-left: 6px; color: var(--gold-2); }
 @media (max-width: 760px) {
-  .bp-overview { grid-template-columns: 1fr; }
   .bp-doll { --u: 34px; gap: 6px; }
   .bp-belt-row { gap: 6px; }
   .bp-belt-row .bp-slot { width: 40px; height: 40px; }
@@ -785,7 +811,9 @@ button.card-cat.link:hover { text-decoration: underline; text-underline-offset: 
 /* Atlas-Baum */
 .at-jump { flex-wrap: nowrap; }
 .at-jump button { height: 28px; font-size: 12.5px; padding: 0 6px; white-space: nowrap; }
-.at-jump b { color: var(--gold-2); margin-left: 2px; }
+.at-jump .at-pts { margin-left: 3px; color: var(--muted); font-size: 11.5px; }
+.at-jump .at-pts b { color: inherit; font-weight: 600; }
+.at-jump .at-pts.on, .at-jump .at-pts.on b { color: var(--gold-2); }
 .at-not { margin: 6px 0; }
 .at-not b { color: #e9c27a; font-weight: 600; }
 /* Crafting */

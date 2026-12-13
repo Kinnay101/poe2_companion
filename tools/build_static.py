@@ -70,7 +70,21 @@ def main():
     atlas = AtlasTree(cache / "atlas")
     raw = atlas.data()
     (st / "atlas.json").write_bytes(raw)
-    paths = sorted(set(re.findall(r'"(Art/[A-Za-z0-9_/.-]+)"', raw.decode("utf-8"))))
+    # ältere Atlas-Linien (Pläne aus früheren Ligen), wie beim Passivbaum die letzten TREE_LINES
+    acur = json.loads(raw).get("line", "")
+    alines, texts = [], [raw.decode("utf-8")]
+    for v in atlas.versions()[:TREE_LINES]:
+        if v["line"] != acur:
+            try:
+                body = AtlasTree(cache / f"atlas-{v['line']}", line=v["line"], versions_file=atlas.versions_file).data()
+            except Exception as e:
+                print("Atlas fehlt:", v["line"], e)
+                continue
+            (st / f"atlas-{v['line']}.json").write_bytes(body)
+            texts.append(body.decode("utf-8"))
+        alines.append({k: v[k] for k in ("line", "game", "date")})
+    (st / "atlas-versions.json").write_text(json.dumps({"current": acur, "lines": alines}), encoding="utf-8")
+    paths = sorted(set(re.findall(r'"(Art/[A-Za-z0-9_/.-]+)"', "".join(texts))))
     n = 0
     for p in paths:
         name = p if p.endswith(".webp") else p + ".webp"

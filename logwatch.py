@@ -4,6 +4,7 @@ Nur lesen, nichts ans Spiel senden (GGG erlaubt das Lesen der Logs, solange der
 Nutzer weiß, was mit den Daten passiert).
 """
 
+import datetime
 import json
 import re
 import socket
@@ -12,10 +13,18 @@ import time
 from pathlib import Path
 
 HOSTNAME = socket.gethostname()
-HISTORY_BYTES = 30 * 1024 * 1024   # beim Start so viel vom Ende der Datei einlesen
+HISTORY_BYTES = 30 * 1024 * 1024   # beim Start so viel vom Ende der Datei einlesen (erster Start ohne Charakter-Cache: ganze Datei)
+CHUNK_BYTES = 8 * 1024 * 1024
 MAX_EVENTS = 6000
+CHARS_VERSION = 2                  # erhöhen, wenn sich die Charakter-Auswertung ändert → ganze Datei wird neu gelesen
+SEG_GAP = 3600                     # länger keine Zeile (gleicher Spielstart) → Spielzeit-Abschnitt endet
+NEW_CHAR_WINDOW = 2 * 3600         # „Generating level 1 area G1_1“ höchstens so lange vor dem ersten Level-Up = Start eines neuen Charakters
 
-LINE = re.compile(r"^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \d+ \S+ \[(\w+) Client \d+\] ?(.*)$")
+# Zeile: Datum Uhrzeit, Millisekunden seit Rechnerstart, Kennung, [Stufe Client <Prozess-ID>] Text.
+# Seit 1.0 gibt es keine „LOG START“-Zeile mehr → neue Prozess-ID = neuer Spielstart (Sitzung).
+LINE = re.compile(r"^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \d+ \S+ \[(\w+) Client (\d+)\] ?(.*)$")
+ACT_AREA = re.compile(r"^G(\d+)_")                  # Kampagne: G1_1, G2_town, G4_11_1a …
+ENDGAME_AREA = re.compile(r"^(?:G_Endgame|Map)")   # Kampagne geschafft: Endgame-Stadt oder erste Karte
 LOG_START = re.compile(r"^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \*+ LOG START \*+")
 P_GENERATING = re.compile(r'Generating level (\d+) area "([^"]+)"')
 P_SCENE = re.compile(r"\[SCENE\] Set Source \[(.+?)\]")
@@ -24,6 +33,9 @@ P_LEVEL = re.compile(r"^: (\S+) \(([^)]+)\) is now level (\d+)")
 P_SLAIN = re.compile(r"^: (\S+) has been slain\.")
 P_WHISPER = re.compile(r"^@(From|To) (?:<[^>]*> )?([^:]+): (.*)$")
 P_JOINED = re.compile(r"^: (\S+) has joined the area\.")
+P_LEFT = re.compile(r"^: (\S+) has left the area\.")
+# Mitspieler: nur andere Spieler „betreten/verlassen das Gebiet“, der eigene Charakter nie → so erkennt man fremde Level-Ups/Tode
+P_OTHER = re.compile(rb": (\S+) has (?:joined|left) the area\.")
 P_TRADE_OK = re.compile(r"^: Trade (accepted|cancelled)\.")
 P_BUY = re.compile(r'would like to buy your (.+?) listed for (.+?) in (.+?) \(stash tab "(.*?)"; position: left (\d+), top (\d+)\)')
 P_BUY_NOPOS = re.compile(r"would like to buy your (.+?) listed for (.+?) in ([^.(]+)")
@@ -34,6 +46,37 @@ IGNORED_SCENES = {"(null)", "(unknown)", ""}
 
 def _ts(s: str) -> str:
     return s.replace("/", "-").replace(" ", "T")
+
+
+_EP_CACHE = ["", 0.0]
+
+
+def _ep(ts: str) -> float:
+    """'YYYY-MM-DDTHH:MM:SS' (Ortszeit) → Sekunden; die letzte Umrechnung wird gemerkt (viele Zeilen pro Sekunde)."""
+    if ts != _EP_CACHE[0]:
+        _EP_CACHE[0] = ts
+        _EP_CACHE[1] = datetime.datetime(int(ts[0:4]), int(ts[5:7]), int(ts[8:10]),
+                                         int(ts[11:13]), int(ts[14:16]), int(ts[17:19])).timestamp()
+    return _EP_CACHE[1]
+
+
+def _iso(ep: float) -> str:
+    return datetime.datetime.fromtimestamp(ep).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _add_seg(segs: list, a: float, b: float):
+    """Zeitabschnitt [a, b] in die sortierte Liste einfügen und Überschneidungen zusammenlegen (mehrfaches Einlesen schadet nicht)."""
+    if b <= a:
+        return
+    segs.append([a, b])
+    segs.sort()
+    out = [segs[0]]
+    for x, y in segs[1:]:
+        if x <= out[-1][1] + 1:
+            out[-1][1] = max(out[-1][1], y)
+        else:
+            out.append([x, y])
+    segs[:] = out
 
 
 def find_client_txt():
@@ -65,8 +108,10 @@ def find_client_txt():
 
 
 class LogWatcher:
-    def __init__(self, data_file: Path):
+    def __init__(self, data_file: Path, cache_dir: Path = None):
         self.data_file = data_file
+        host = re.sub(r"[^A-Za-z0-9_-]", "_", HOSTNAME)
+        self.chars_file = (cache_dir / f"logchars-{host}.json") if cache_dir else None
         self.lock = threading.Lock()
         self.path = None
         self.autodetected = False
@@ -76,6 +121,7 @@ class LogWatcher:
         self.pos = 0
         self.buf = b""
         self.state = {}
+        self.chars = {}
         self._pending_area = None
         self._reset_state()
         self._reload = threading.Event()
@@ -96,7 +142,70 @@ class LogWatcher:
     def _reset_state(self):
         self.events, self.next_id, self.pos, self.buf = [], 1, 0, b""
         self.state = {"character": None, "class": None, "level": None, "zone": None, "areaLevel": None,
-                      "areaId": None, "zoneSince": None, "sessionStart": None, "lastLine": None}
+                      "areaId": None, "zoneSince": None, "sessionStart": None, "lastLine": None, "pid": None}
+        self._seg = None          # offener Spielzeit-Abschnitt [Charakter, Prozess-ID, von, bis]
+        self._g1 = None           # (ts, Sekunden) des letzten „G1_1“ mit Gebietsstufe 1 = neuer Charakter
+        self._dirty = False
+        self._recent = []         # zuletzt aktive Charaktere (neueste zuletzt) – falls sich einer als Mitspieler entpuppt
+        self.chars, self.others = self._load_chars()
+
+    # ------------------------------------------------------- Charaktere --
+    # Pro Charakter (dauerhaft in cache/logchars-<Rechner>.json, weil vom Log nur das Ende gelesen wird):
+    # cls, level, levels {Level: ts}, deaths {ts}, acts {Akt: ts erstes Betreten}, done (ts Endgame), segs [[von, bis]] Spielzeit.
+    # Alles so zusammengeführt, dass mehrfaches Einlesen derselben Zeilen nichts verdoppelt.
+    def _load_chars(self):
+        try:
+            raw = json.loads(self.chars_file.read_text(encoding="utf-8"))
+            if raw.get("version") != CHARS_VERSION:
+                return {}, set()
+            chars = raw.get("chars") or {}
+            for c in chars.values():
+                c["deaths"] = set(c.get("deaths") or [])
+                c.setdefault("levels", {}); c.setdefault("acts", {}); c.setdefault("segs", [])
+            return chars, set(raw.get("others") or [])
+        except (OSError, ValueError, AttributeError, TypeError):
+            return {}, set()
+
+    def _save_chars(self):
+        if not self.chars_file:
+            return
+        with self.lock:
+            out = {n: {**c, "deaths": sorted(c["deaths"])} for n, c in self.chars.items() if n not in self.others}
+            others = sorted(self.others)
+            self._dirty = False
+        try:
+            self.chars_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.chars_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"version": CHARS_VERSION, "chars": out, "others": others}, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.chars_file)
+        except OSError:
+            pass
+
+    def _char(self, name, cls=None):
+        c = self.chars.get(name)
+        if c is None:
+            c = self.chars[name] = {"cls": cls, "level": None, "levels": {}, "deaths": set(), "acts": {}, "done": None, "segs": []}
+        if cls:
+            c["cls"] = cls
+        self._dirty = True
+        return c
+
+    def _close_seg(self):
+        s = self._seg
+        if s and s[0] in self.chars:
+            _add_seg(self.chars[s[0]]["segs"], s[2], s[3])
+            self._dirty = True
+        self._seg = None
+
+    def _track(self, ts, pid):
+        """Spielzeit: solange dasselbe Spiel läuft und derselbe Charakter aktiv ist, zählt die Zeit zwischen den Zeilen."""
+        e, ch, s = _ep(ts), self.state["character"], self._seg
+        if s and s[0] == ch and s[1] == pid and e - s[3] <= SEG_GAP:
+            s[3] = e
+            return
+        self._close_seg()
+        if ch:
+            self._seg = [ch, pid, e, e]
 
     # ------------------------------------------------------------ Thread --
     def _run(self):
@@ -114,6 +223,8 @@ class LogWatcher:
                     self.error = "Datei existiert nicht"
             if self.path is not None and self.path.exists():
                 self._initial_read()
+                self._save_chars()
+            saved = time.time()
             while not self._reload.wait(0.7):
                 if self.path is None or not self.path.exists():
                     # Spiel evtl. später installiert → ab und zu neu suchen
@@ -121,22 +232,76 @@ class LogWatcher:
                         break
                     continue
                 self._tail()
+                if self._dirty and time.time() - saved > 60:
+                    self._save_chars()
+                    saved = time.time()
+            if self._dirty:
+                self._save_chars()
 
     def _initial_read(self):
+        """Ende der Datei einlesen; ohne gespeicherte Charaktere (erster Start, neue Auswertung) die ganze Datei – in Stücken,
+        damit nicht hunderte MB auf einmal im Speicher liegen und die Oberfläche zwischendurch Antworten bekommt."""
         try:
             size = self.path.stat().st_size
+            start = max(0, size - HISTORY_BYTES) if self.chars else 0
+            if start == 0:
+                self._scan_others()
             with open(self.path, "rb") as f:
-                start = max(0, size - HISTORY_BYTES)
                 f.seek(start)
-                data = f.read()
-            if start > 0:
-                data = data[data.find(b"\n") + 1:]
-            with self.lock:
-                self.pos = size
-                for line in data.decode("utf-8", errors="replace").splitlines():
-                    self._parse(line)
+                rest = b""
+                first = start > 0
+                while True:
+                    chunk = f.read(CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    data = rest + chunk
+                    cut = data.rfind(b"\n")
+                    if cut < 0:
+                        rest = data
+                        continue
+                    rest = data[cut + 1:]
+                    lines = data[:cut].decode("utf-8", errors="replace").splitlines()
+                    if first:
+                        lines, first = lines[1:], False   # angeschnittene erste Zeile
+                    with self.lock:
+                        for line in lines:
+                            self._parse(line)
+                    if self._reload.is_set():
+                        return
+                with self.lock:
+                    self.pos, self.buf = f.tell(), rest   # unvollständige letzte Zeile → _tail() macht sie fertig
         except OSError as e:
             self.error = f"Lesefehler: {e}"
+
+    def _scan_others(self):
+        """Vor dem Einlesen der ganzen Datei: alle Mitspieler-Namen sammeln (deren Level-Up kann vor dem ersten
+        „has joined the area“ stehen – ohne Vorab-Suche würde ihre Spielzeit kurz als eigene zählen)."""
+        found = set()
+        with open(self.path, "rb") as f:
+            rest = b""
+            while chunk := f.read(CHUNK_BYTES):
+                data = rest + chunk
+                cut = data.rfind(b"\n")
+                rest = data[cut + 1:] if cut >= 0 else data
+                found.update(m.group(1).decode("utf-8", "replace") for m in P_OTHER.finditer(data[:cut + 1] if cut >= 0 else b""))
+                if self._reload.is_set():
+                    return
+        with self.lock:
+            self.others |= found
+
+    def _mark_other(self, name):
+        """Name gehört einem Mitspieler: aus den eigenen Charakteren entfernen; war er gerade „aktiv“, zurück zum letzten eigenen."""
+        if name in self.others:
+            return
+        self.others.add(name)
+        self.chars.pop(name, None)
+        self._dirty = True
+        if self.state["character"] == name:
+            own = next((n for n in reversed(self._recent) if n not in self.others), None)
+            if self._seg and self._seg[0] == name:
+                self._seg = None
+            c = self.chars.get(own)
+            self.state.update(character=own, **{"class": c["cls"] if c else None}, level=c["level"] if c else None)
 
     def _tail(self):
         try:
@@ -176,11 +341,14 @@ class LogWatcher:
         m = LINE.match(line)
         if not m:
             return
-        ts, msg = _ts(m.group(1)), m.group(3)
+        ts, pid, msg = _ts(m.group(1)), m.group(3), m.group(4)
         st = self.state
         st["lastLine"] = ts
-        if st["sessionStart"] is None:
-            st["sessionStart"] = ts
+        if pid != st["pid"]:   # neuer Spielstart (seit 1.0 ohne „LOG START“-Zeile)
+            if st["pid"] is not None:
+                self._add(ts, "session")
+            st.update(pid=pid, sessionStart=ts)
+        self._track(ts, pid)
 
         if g := P_GENERATING.search(msg):
             self._pending_area = (int(g.group(1)), g.group(2))
@@ -199,16 +367,28 @@ class LogWatcher:
                 return  # doppelte Meldung (SCENE + "You have entered")
             st.update(zone=zone, areaLevel=level, areaId=area_id, zoneSince=ts)
             self._add(ts, "zone", zone=zone, areaLevel=level, areaId=area_id)
+            self._zone_progress(ts, level, area_id)
             return
         if g := P_LEVEL.match(msg):
             name, cls, lvl = g.group(1), g.group(2), int(g.group(3))
+            if name in self.others:   # Mitspieler
+                self._add(ts, "level", character=name, cls=cls, level=lvl, other=True)
+                return
+            self._level_up(ts, name, cls, lvl)
             st.update(character=name, **{"class": cls}, level=lvl)
+            if not self._recent or self._recent[-1] != name:
+                self._recent = (self._recent + [name])[-10:]
             self._add(ts, "level", character=name, cls=cls, level=lvl)
             return
         if g := P_SLAIN.match(msg):
-            if st["character"] in (None, g.group(1)):
-                st["character"] = g.group(1)
-                self._add(ts, "death", character=g.group(1), zone=st["zone"])
+            name = g.group(1)
+            if name in self.others:
+                return
+            if name == st["character"] or name in self.chars:   # eigene Charaktere (keine Gruppenmitglieder)
+                self._char(name)["deaths"].add(ts)
+            if st["character"] in (None, name):
+                st["character"] = name
+                self._add(ts, "death", character=name, zone=st["zone"])
             return
         if g := P_WHISPER.match(msg):
             direction, who, text = g.groups()
@@ -223,20 +403,99 @@ class LogWatcher:
             self._add(ts, "whisper", **ev)
             return
         if g := P_JOINED.match(msg):
+            self._mark_other(g.group(1))
             self._add(ts, "joined", who=g.group(1), zone=st["zone"])
+            return
+        if g := P_LEFT.match(msg):
+            self._mark_other(g.group(1))
             return
         if g := P_TRADE_OK.match(msg):
             self._add(ts, "trade", result=g.group(1))
+
+    def _level_up(self, ts, name, cls, lvl):
+        new = name not in self.chars
+        c = self._char(name, cls)
+        old = c["levels"].get(str(lvl))
+        if old is None or ts < old:
+            c["levels"][str(lvl)] = ts
+        c["level"] = max(c["level"] or 0, lvl)
+        e = _ep(ts)
+        if new and lvl <= 5 and self._g1 and 0 <= e - self._g1[1] <= NEW_CHAR_WINDOW:
+            # Neuer Charakter: Start = Betreten von G1_1 (davor stand noch kein Name im Log)
+            c["acts"].setdefault("1", self._g1[0])
+            _add_seg(c["segs"], self._g1[1], e)
+        if name != self.state["character"]:
+            self._close_seg()
+            self._seg = [name, self.state["pid"], e, e]
+
+    def _zone_progress(self, ts, level, area_id):
+        """Kampagnen-Fortschritt des aktiven Charakters: erstes Betreten eines Akts, Endgame erreicht."""
+        if not area_id:
+            return
+        if area_id == "G1_1" and level == 1:
+            self._g1 = (ts, _ep(ts))
+        c = self.chars.get(self.state["character"])
+        if not c or c.get("done"):
+            return
+        if a := ACT_AREA.match(area_id):
+            n = int(a.group(1))
+            if str(n) in c["acts"] or (n > 1 and str(n - 1) not in c["acts"]):
+                return   # schon da, oder Akt übersprungen (dann eher ein anderer Charakter im selben Spiel)
+            tol = 20 if area_id.endswith("_town") else 12   # Städte haben eine höhere Gebietsstufe
+            if level is None or c["level"] is None or abs(level - c["level"]) <= tol:
+                c["acts"][str(n)] = ts
+                self._dirty = True
+        elif ENDGAME_AREA.match(area_id) and c["acts"]:
+            c["done"] = ts
+            self._dirty = True
+
+    def characters(self):
+        """Zusammenfassung pro Charakter: Spielzeit, Tode, Level, Akte (Start, Ende, Spielzeit, Tode, Level von–bis)."""
+        with self.lock:
+            out = []
+            for name, c in self.chars.items():
+                if name in self.others:
+                    continue
+                segs = [list(s) for s in c["segs"]]
+                if self._seg and self._seg[0] == name:
+                    _add_seg(segs, self._seg[2], self._seg[3])
+                play = lambda a, b: sum(max(0.0, min(b, y) - max(a, x)) for x, y in segs)
+                lvls = sorted((_ep(t), int(lv)) for lv, t in c["levels"].items())
+                lv_at = lambda e: max([lv for t, lv in lvls if t <= e], default=1)
+                deaths = sorted(_ep(t) for t in c["deaths"])
+                last = segs[-1][1] if segs else (lvls[-1][0] if lvls else 0)
+                acts = sorted(c["acts"].items(), key=lambda kv: int(kv[0]))
+                rows = []
+                for i, (n, t) in enumerate(acts):
+                    a = _ep(t)
+                    end = acts[i + 1][1] if i + 1 < len(acts) else c.get("done")
+                    b = _ep(end) if end else max(last, a)
+                    rows.append({"act": int(n), "start": t, "end": end, "played": round(play(a, b)),
+                                 "deaths": sum(1 for d in deaths if a <= d < b), "lv": [lv_at(a), lv_at(b)]})
+                starts = ([segs[0][0]] if segs else []) + ([lvls[0][0]] if lvls else [])
+                first = min(starts) if starts else 0
+                out.append({"name": name, "cls": c.get("cls"), "level": c.get("level"), "deaths": len(deaths),
+                            "played": round(sum(y - x for x, y in segs)), "first": _iso(first) if first else None,
+                            "last": _iso(last) if last else None, "done": c.get("done"), "acts": rows,
+                            "levels": sorted([t, int(lv)] for lv, t in c["levels"].items()),
+                            "campaign": round(play(_ep(acts[0][1]), _ep(c["done"]))) if acts and c.get("done") else None})
+            out.sort(key=lambda x: x["last"] or "", reverse=True)
+            return out
 
     # ------------------------------------------------------------- API ----
     def snapshot(self, since: int):
         with self.lock:
             events = [e for e in self.events if e["id"] > since] if since else self.events[-1500:]
+            state = dict(self.state)
+            c, s0 = self.chars.get(state["character"]), state["sessionStart"]
+            if c and s0:   # aktueller Charakter seit dem letzten Spielstart (unabhängig davon, wie viele Ereignisse die Oberfläche hat)
+                state["session"] = {"levels": sum(1 for t in c["levels"].values() if t >= s0),
+                                    "deaths": sum(1 for t in c["deaths"] if t >= s0)}
             return {
                 "status": {"host": HOSTNAME, "path": str(self.path) if self.path else None,
                            "found": bool(self.path and self.path.exists()), "autodetected": self.autodetected,
                            "error": self.error},
-                "state": dict(self.state),
+                "state": state,
                 "events": events,
                 "lastId": self.next_id - 1,
             }

@@ -22,7 +22,7 @@ const TREE = {
 const LEGACY_LINE = '0.5';   // Builds von vor den Baum-Versionen (alle mit dem 0.5-Baum angelegt)
 const planLine = (p) => p?.tv || LEGACY_LINE;
 const treeAsset = (name, line = TREE.line) => `tree-assets/${line ? line + '/' : ''}${name}`;
-const lineLabel = (line) => TREE.versions?.find((v) => v.line === line)?.label || line;
+const lineLabel = (line) => line || '';   // nur die Linie („1.0“, „0.5“) – die Export-Namen („0.5.5h“, „1.0.0 preview“) verwirren
 const QUEST_MAX = 24;      // zusätzliche Passivpunkte aus der Kampagne (123 = 99 Level + 24)
 const WS_COLOR = { 1: '#e0645f', 2: '#5b8def' };
 // Juwelen-Radien in Baum-Einheiten (Path of Building: 1000/1150/1300/1500 × 1.2)
@@ -524,7 +524,7 @@ function treeBar() {
   const old = TREE.embed && TREE.current && planLine(p) !== TREE.current;
   bar.innerHTML = `${TREE.embed ? (old ? `<button class="btn btn-sm tb-line" data-action="tree-convert" title="${esc(L(`Dieser Build nutzt den Baum ${lineLabel(planLine(p))} (seine Liga). Klick: auf den aktuellen Baum ${lineLabel(TREE.current)} umstellen`, `This build uses the ${lineLabel(planLine(p))} tree (its league). Click: switch to the current tree ${lineLabel(TREE.current)}`))}">${icon('tree')}${L('Baum', 'Tree')} ${esc(planLine(p))}</button>` : '') : `
 `}
-    <div class="tb-group">${TREE.embed ? '' : `<select class="select" data-change="tree-line" title="${L('Baum-Version (Liga)', 'Tree version (league)')}">${lines.map((v) => `<option value="${esc(v.line)}" ${v.line === TREE.line ? 'selected' : ''}>${esc(v.label || v.line)}</option>`).join('')}</select>`}${canEdit() ? `
+    <div class="tb-group">${TREE.embed ? '' : `<select class="select" data-change="tree-line" title="${L('Baum-Version (Liga)', 'Tree version (league)')}">${lines.map((v) => `<option value="${esc(v.line)}" ${v.line === TREE.line ? 'selected' : ''} title="${esc(v.label || '')}">${L('Baum', 'Tree')} ${esc(v.line)}</option>`).join('')}</select>`}${canEdit() ? `
       <select class="select" data-change="tree-class">${TREE.data.classes.map((c) => `<option value="${c.idx}" ${c.idx === p.cls ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
       <select class="select" data-change="tree-asc">${cls.asc.map((a) => `<option value="${a.id}" ${a.id === p.asc ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`
       : `<span class="tb-class">${esc(cls.name)} · <b>${esc(cls.asc.find((a) => a.id === p.asc)?.name || '')}</b></span>`}
@@ -1040,7 +1040,7 @@ Object.assign(ACTIONS, {
   'tree-side': () => { TREE.side = !TREE.side; treeSide(); treeBar(); },
   'tree-edit': () => { TREE.edit = !TREE.edit; TREE.hover = null; refreshTreeUI(); },
   'tree-tab': (a) => { TREE.sideTab = a.dataset.tab; treeSide(); },
-  'tree-tobuild': (a) => { BUILDS.tab = a.dataset.tab || 'overview'; BUILDS.slot = null; setView({ type: 'builds', id: currentPlan().id }); },
+  'tree-tobuild': (a) => { BUILDS.tab = tabOf(a.dataset.tab); BUILDS.slot = null; setView({ type: 'builds', id: currentPlan().id }); scrollToPart(a.dataset.tab); },
   'tree-levelmode': (a) => { TREE.follow = false; setLevel(a.checked ? (TREE.level ?? (typeof LOG !== 'undefined' && LOG.state?.level) ?? 1) : null); },
   'tree-follow': () => { TREE.follow = !TREE.follow; if (TREE.follow) setLevel(LOG.state?.level || 1); else refreshTreeUI(); },
   'tree-goto': (a) => { const n = TREE.nodes.get(a.dataset.id); if (n) flyTo(n.x, n.y, Math.max(TREE.view.s, 0.32)); },

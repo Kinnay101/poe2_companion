@@ -84,6 +84,7 @@ function buildToPlan(build, file = '') {
   if (extra?.gear && typeof extra.gear === 'object') plan.gear = extra.gear;
   else if (Object.keys(gear).length) plan.gear = gear;
   if (typeof extra?.notes === 'string' && extra.notes) plan.notes = extra.notes;
+  for (const k of ['gearNotes', 'gemNotes']) if (typeof extra?.[k] === 'string' && extra[k]) plan[k] = extra[k];
   if (Array.isArray(extra?.tags) && extra.tags.length) plan.tags = extra.tags.map(String);
   if (extra?.atlas && typeof extra.atlas === 'object' && window.ATLAS) plan.atlasCode = extra.atlas;   // wird in addPlan zum Atlas-Plan
   if (plan.meta.raw) delete plan.meta.raw.companion;
@@ -165,7 +166,7 @@ async function planCode(p) {
   await ensureLine(planLine(p));   // Spiel-Namen der Knoten kommen aus dem Baum des Builds
   // Code für den Companion: zusätzlich die komplette Ausrüstung, Notizen und Stichworte (die Datei fürs Spiel bleibt im offiziellen Format)
   const atlas = p.atlas && D.atlas?.find((a) => a.id === p.atlas);
-  const extra = { tv: planLine(p), gear: p.gear, notes: p.notes, tags: p.tags, atlas: atlas && window.ATLAS ? ATLAS.toCode(atlas) : undefined };
+  const extra = { tv: planLine(p), gear: p.gear, notes: p.notes, gearNotes: p.gearNotes, gemNotes: p.gemNotes, tags: p.tags, atlas: atlas && window.ATLAS ? ATLAS.toCode(atlas) : undefined };
   return 'POE2C2:' + toB64(await deflate(JSON.stringify({ ...planToBuild(p), companion: extra })));
 }
 /** Baum für einen Import aktiv machen: gewünschte Linie (Liga des Builds), sonst die neueste. Gibt die Linie zurück. */
@@ -191,6 +192,7 @@ async function parsePlanCode(code) {
   }
   if (code.startsWith('{')) return fileToPlan(JSON.parse(code));   // Inhalt einer .build-Datei
   if (/^(https?:\/\/|pob2:)/i.test(code)) {   // pobb.in / pastebin / poe.ninja → Server holt den PoB-Code
+    code = ninjaLink(code);
     const res = await parsePoB(await fetchPoB(code));
     const ch = ninjaChar(code);
     if (ch) {   // poe.ninja-Charakter: Quelle merken → „Aktualisieren“ (poe.ninja holt den Charakter regelmäßig neu)
@@ -217,6 +219,20 @@ async function fetchPoB(url) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || L('Laden fehlgeschlagen', 'Download failed'));
   return j.code;
+}
+/** poe.ninja-Profilseite (poe2/profile/<account>/<liga>/character/<name>, seit 1.0) → Charakterseite (poe2/builds/<liga>/character/<account>/<name>).
+ *  So versteht auch die Handy-Version (Supabase-Proxy) den Link, und gespeicherte Quellen haben eine Form. Andere Links bleiben. */
+function ninjaLink(url) {
+  const m = String(url).trim().match(/^https?:\/\/(?:www\.)?poe\.ninja\/poe2\/profile\/([^/?#]+)\/([^/?#]+)\/character\/([^/?#]+)/i);
+  return m ? `https://poe.ninja/poe2/builds/${m[2]}/character/${m[1]}/${m[3]}` : String(url).trim();
+}
+/** Path of Building (PoE2) mit dem poe.ninja-Charakter eines Builds öffnen – nur PC (Server startet pob2://poeninja/…) */
+async function openInPoB(p) {
+  const r = await fetch('api/pob/open', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: p.meta.src.url }) }).catch(() => null);
+  const j = r ? await r.json().catch(() => ({})) : {};
+  if (r?.ok) toast(L('Path of Building wird geöffnet …', 'Opening Path of Building …'));
+  else toast(/not installed/.test(j.error || '') ? L('Path of Building (PoE 2) ist auf diesem PC nicht installiert.', 'Path of Building (PoE 2) is not installed on this PC.')
+    : (j.error || L('Path of Building ließ sich nicht öffnen.', 'Could not open Path of Building.')));
 }
 /** Charaktername aus einem poe.ninja-Link (Charakterseite oder pob2://poeninja/…), sonst '' */
 function ninjaChar(url) {
@@ -400,7 +416,7 @@ async function openImport() {
         <input type="file" id="bi-file" accept=".build,.json,application/json" hidden></div>
       <div class="field"><span>${L('Aus dem Spielordner', 'From the game folder')}</span><div id="bi-game" class="bi-list muted small">${L('Suche …', 'Searching …')}</div></div>
       <label class="field"><span>${L('Code oder Link', 'Code or link')}</span>
-        <textarea id="bi-code" placeholder="POE2C2:… · Path of Building · pobb.in/… · poe.ninja/poe2/builds/…/character/…" spellcheck="false"></textarea>
+        <textarea id="bi-code" placeholder="POE2C2:… · Path of Building · pobb.in/… · poe.ninja/poe2/profile/…/character/…" spellcheck="false"></textarea>
         <small>${L('Plan-Code aus dem Companion, Inhalt einer Build-Datei oder ein <b>Path-of-Building-Code</b> (PoE 2) bzw. Link von pobb.in/pastebin. <b>Eigener Charakter:</b> bei poe.ninja (Builds) den Charakter öffnen und den <b>Link der Seite</b> einfügen – dann lässt sich der Build später mit einem Klick (oder automatisch) aktualisieren.',
           'Plan code from the Companion, build file content or a <b>Path of Building code</b> (PoE 2) or pobb.in/pastebin link. <b>Your own character:</b> open it on poe.ninja (Builds) and paste the <b>page link</b> – then the build can be refreshed later with one click (or automatically).')}</small></label>
     </div>

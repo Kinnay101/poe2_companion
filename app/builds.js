@@ -169,6 +169,19 @@ function openPop(btn, items) {
   setTimeout(() => { document.addEventListener('mousedown', popOutside, true); window.addEventListener('keydown', popKey, true); });
 }
 let refreshing = null;
+/** Automatisch von poe.ninja aktualisieren, wenn ein Build angezeigt wird (egal ob über Liste, Seitenleiste, Zurück oder F5)
+ *  oder das Fenster wieder in den Vordergrund kommt (z. B. nach dem Spielen). Höchstens alle AUTO_EVERY;
+ *  ein Fehlversuch wird erst nach AUTO_EVERY wiederholt (sonst bei jedem Neuzeichnen eine Anfrage). */
+const AUTO_EVERY = 15 * 60e3, autoTried = {};
+function autoRefresh(p) {
+  const src = p?.meta?.src;
+  if (!src?.url || src.auto === false || refreshing || !TREE.nodes) return;
+  const last = Math.max(Date.parse(src.at || 0) || 0, autoTried[p.id] || 0);
+  if (Date.now() - last < AUTO_EVERY) return;
+  autoTried[p.id] = Date.now();
+  runRefresh(p, true);
+}
+window.addEventListener('focus', () => { if (view.type === 'builds' && view.id) autoRefresh(D.trees.find((t) => t.id === view.id)); });
 async function runRefresh(p, auto) {
   if (refreshing) return;
   refreshing = p.id;
@@ -221,8 +234,8 @@ function buildList() {
 
 /* ------------------------------------------------------------ Detail */
 function buildTop(p) {
-  const tabs = [['overview', L('Übersicht', 'Overview')], ['gear', L('Ausrüstung', 'Equipment')], ['gems', `Gems${p.skills?.length ? ` (${p.skills.length})` : ''}`],
-    ['tree', L('Passivbaum', 'Passive tree')], ['atlas', L('Atlas-Baum', 'Atlas tree')]];
+  const tabs = [['overview', L('Übersicht', 'Overview')], ['tree', L('Passivbaum', 'Passive tree')], ['atlas', L('Atlas-Baum', 'Atlas tree')],
+    ...(window.STATIC ? [] : [['log', L('Spielprotokoll', 'Game log')]])];   // Spielprotokoll nur am PC
   const pts = TREE.nodes ? points(p) : null;
   return `<div class="bp-head">
       <button class="icon-btn" data-action="nav" data-type="builds" title="${L('Zurück', 'Back')}">${icon('left')}</button>
@@ -238,29 +251,104 @@ function buildTop(p) {
     </div>
     <div class="seg bp-tabs">${tabs.map(([k, l]) => `<button class="${BUILDS.tab === k ? 'on' : ''}" data-action="build-tab" data-tab="${k}">${l}</button>`).join('')}</div>`;
 }
-const buildBody = (p) => BUILDS.tab === 'gear' ? gearTab(p) : BUILDS.tab === 'gems' ? gemsTab(p) : overviewTab(p);
+/** Reiter: Übersicht (Ausrüstung + Gems + Notizen auf einer Seite), Passivbaum, Atlas-Baum, Spielprotokoll (nur PC). Alte Ziele „gear“/„gems“ → Übersicht. */
+const tabOf = (t) => (t === 'tree' || t === 'atlas' || (t === 'log' && !window.STATIC) ? t : 'overview');
+const buildBody = (p) => (BUILDS.tab === 'log' ? logTab(p) : overviewTab(p));
+/** Link „Ausrüstung ansehen“ o. ä. → in der Übersicht zum Abschnitt scrollen */
+function scrollToPart(t) {
+  const el = (t === 'gear' || t === 'gems') && $(`#bp-${t}`, buildsEl || document);
+  if (el) requestAnimationFrame(() => el.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+}
 
+/** Notizfeld wächst mit dem Text (kein Scrollbalken), schrumpft aber nie unter die Mindesthöhe aus dem CSS */
+function autoGrow(ta) {
+  const fit = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 2 + 'px'; };
+  if (!ta.dataset.grow) { ta.dataset.grow = '1'; ta.addEventListener('input', fit); }
+  requestAnimationFrame(fit);
+}
+/** Notizfeld der Übersicht; key = Feld am Build (notes = allgemein, gearNotes, gemNotes), gespeichert beim Verlassen des Felds */
+const noteBox = (p, key, title, ph) => `<div class="bp-notes"><h3>${title}</h3>
+  <textarea data-note="${key}" placeholder="${esc(ph)}">${esc(typeof p[key] === 'string' ? p[key] : '')}</textarea></div>`;
+
+/** Übersicht in drei Zeilen, links 2/3 Inhalt, rechts 1/3 Notizen: Ausrüstung | Notizen (+ poe.ninja), Gems | Notizen, Allgemeine Notizen | Infos */
 function overviewTab(p) {
-  const m = p.meta || {};
-  return `<div class="bp-overview">
-    <div class="bp-notes">
-      <h3>${L('Notizen', 'Notes')}</h3>
-      <textarea id="bp-notes" placeholder="${L('Leveling-Hinweise, Reihenfolge, Links, worauf man achten muss …', 'Levelling tips, order, links, things to watch out for …')}">${esc(p.notes || '')}</textarea>
-      ${m.desc ? `<h3>${L('Beschreibung aus der Build-Datei', 'Description from the build file')}</h3><p class="bp-desc">${esc(m.desc)}</p>` : ''}
-    </div>
-    <div class="bp-facts">
+  const m = p.meta || {}, n = p.skills?.length || 0;
+  return `<div class="bp-ov">
+    <section class="bp-ov-main" id="bp-gear"><h3>${L('Ausrüstung', 'Equipment')}</h3>${gearTab(p)}</section>
+    <aside class="bp-ov-side">${ninjaBox(p)}
+      ${noteBox(p, 'gearNotes', L('Notizen zur Ausrüstung', 'Equipment notes'), L('Welche Items, worauf beim Kaufen achten, Widerstände, Upgrades …', 'Which items, what to look for when buying, resistances, upgrades …'))}</aside>
+    <section class="bp-ov-main" id="bp-gems"><h3>Gems${n ? ` <span class="bp-count">${n}</span>` : ''}</h3>${gemsTab(p)}</section>
+    <aside class="bp-ov-side">${noteBox(p, 'gemNotes', L('Notizen zu den Gems', 'Gem notes'), L('Links, Reihenfolge beim Leveln, Alternativen …', 'Links, levelling order, alternatives …'))}</aside>
+    <section class="bp-ov-main">${p.notes && typeof p.notes === 'object' ? '' : noteBox(p, 'notes', L('Allgemeine Notizen', 'General notes'), L('Leveling-Hinweise, Reihenfolge, Links, worauf man achten muss …', 'Levelling tips, order, links, things to watch out for …'))}
+      ${m.desc ? `<h3>${L('Beschreibung aus der Build-Datei', 'Description from the build file')}</h3><p class="bp-desc">${esc(m.desc)}</p>` : ''}</section>
+    <aside class="bp-ov-side bp-facts">
       ${m.link ? `<a class="btn" href="${esc(m.link)}" target="_blank" rel="noopener">${icon('external')}${L('Guide öffnen', 'Open guide')}</a>` : ''}
-      <button class="btn" data-action="build-tab" data-tab="tree">${icon('tree')}${L('Passivbaum ansehen', 'View passive tree')}</button>
-      ${treeSummary(p)}
       ${m.file ? `<p class="muted small">${L('Importiert aus', 'Imported from')} ${esc(m.file)}</p>` : ''}
-      ${m.src?.url ? `<div class="bp-ninja">
+      <p class="muted small">${L('Angelegt', 'Created')}: ${fmtDate(p.created || p.updated)} · ${L('Geändert', 'Updated')}: ${fmtDate(p.updated)}</p>
+      ${ITEMDB?.game ? `<p class="muted small">${L('Bilder und Item-Namen: RePoE (aus den Spieldateien), Stand', 'Images and item names: RePoE (from the game files), version')} ${esc(ITEMDB.game)}</p>` : ''}
+    </aside></div>`;
+}
+
+/* ------------------------------------------------------------ Spielprotokoll im Build (nur PC): Akte, Spielzeit, Tode des Charakters */
+/** Charakter zum Build: selbst gewählt (p.logChar), sonst Name aus dem poe.ninja-Link, sonst Build-Name beginnt mit dem Charakternamen */
+function buildChar(p) {
+  if (!LOG.chars?.length) return null;
+  if (p.logChar) return findChar(p.logChar);   // '-' = bewusst keiner
+  const lc = (s) => String(s || '').toLowerCase();
+  return findChar(ninjaChar(p.meta?.src?.url || '')) || LOG.chars.find((c) => lc(p.name).startsWith(lc(c.name))) || null;
+}
+const logParts = (p) => {
+  const c = buildChar(p);
+  const opts = (LOG.chars || []).map((x) => `<option value="${esc(x.name)}" ${p.logChar === x.name ? 'selected' : ''}>${esc(x.name)} · ${esc(x.cls || '')} · Lv ${x.level || '–'}</option>`).join('')
+    + `<option value="-" ${p.logChar === '-' ? 'selected' : ''}>${L('– keiner –', '– none –')}</option>`;
+  return {
+    main: `<h3>${L('Spielprotokoll', 'Game log')}${c ? ` <span class="bp-count">${esc(c.name)}</span>` : ''}</h3>
+      ${!LOG.chars ? `<p class="muted small">${L('Lade …', 'Loading …')}</p>` : c ? actTable(c)
+        : `<p class="muted small">${L('Kein Charakter aus dem Spielprotokoll zugeordnet. Wähle rechts den Charakter, mit dem du diesen Build spielst – dann siehst du hier die Zeit pro Akt.', 'No character from the game log linked. Pick the character you play this build with on the right to see the time per act here.')}</p>`}`,
+    side: `${c ? charStats(c) : ''}
+      <label class="field"><span>${L('Charakter im Spielprotokoll', 'Character in the game log')}</span>
+        <select class="select" id="bp-logchar"><option value="">${L('Automatisch', 'Automatic')}${!p.logChar && c ? ` (${esc(c.name)})` : ''}</option>${opts}</select>
+        <small>${L('Automatisch = Charakter aus dem poe.ninja-Link oder mit dem Namen des Builds.', 'Automatic = character from the poe.ninja link or with the build’s name.')}</small></label>`,
+  };
+};
+/** Reiter „Spielprotokoll“: links Akt-Tabelle, rechts Spielzeit/Tode + Auswahl des Charakters */
+function logTab(p) {
+  if (LOG.status && !LOG.status.found) return `<div class="empty"><strong>${L('Spielprotokoll nicht gefunden', 'Game log not found')}</strong>
+    ${L('Die Client.txt von Path of Exile 2 wurde auf diesem Rechner nicht gefunden. Den Pfad kannst du in den Einstellungen unter „Spielprotokoll“ eintragen.', 'Path of Exile 2’s Client.txt was not found on this PC. You can enter its path in the settings under “Game log”.')}</div>`;
+  const { main, side } = logParts(p);
+  return `<div class="bp-ov"><section class="bp-ov-main" id="bp-log">${main}</section><aside class="bp-ov-side bp-log-side" id="bp-log-side">${side}</aside></div>`;
+}
+/** Nur den Spielprotokoll-Teil neu zeichnen (sonst gingen Eingaben in den Notizfeldern verloren) */
+function updateBuildLog() {
+  const p = view.type === 'builds' && view.id && BUILDS.tab === 'log' && D.trees.find((t) => t.id === view.id);
+  if (!p || !buildsEl) return;
+  loadChars(() => {
+    const a = $('#bp-log', buildsEl), b = $('#bp-log-side', buildsEl);
+    if (!a || !b) {   // Spielprotokoll war beim Zeichnen noch nicht da → ganz neu zeichnen, außer man tippt gerade
+      if (!buildsEl.contains(document.activeElement) || !/^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)) renderBuilds();
+      return;
+    }
+    const { main, side } = logParts(p);
+    a.innerHTML = main; b.innerHTML = side; bindLogChar(p);
+  });
+}
+function bindLogChar(p) {
+  $('#bp-logchar', buildsEl)?.addEventListener('change', (ev) => {
+    if (ev.target.value) p.logChar = ev.target.value; else delete p.logChar;
+    p.updated = now(); persist(); renderBuilds();
+  });
+}
+
+function ninjaBox(p) {
+  const m = p.meta || {};
+  return `${m.src?.url ? `<div class="bp-ninja">
         <div><b>poe.ninja</b> <a href="${esc(/^https?:/.test(m.src.url) ? m.src.url : 'https://poe.ninja/poe2/builds')}" target="_blank" rel="noopener">${L('Charakter öffnen', 'Open character')}</a></div>
         <div class="muted small">${L('Zuletzt geprüft', 'Last checked')}: ${m.src.at ? fmtDate(m.src.at) : '–'}</div>
         <div class="bp-ninja-row"><button class="btn btn-sm" data-action="build-refresh" data-id="${p.id}">${icon('refresh')}${L('Aktualisieren', 'Refresh')}</button>
-          <label class="bp-auto small"><input type="checkbox" data-action="build-auto" data-id="${p.id}" ${m.src.auto === false ? '' : 'checked'}> ${L('Beim Öffnen automatisch (höchstens stündlich)', 'Automatically when opened (at most hourly)')}</label></div>
-        <p class="muted small">${L('Überschreibt Passivbaum, Gems und Ausrüstung mit dem Stand auf poe.ninja. Name, Notizen, Stichworte und Atlas bleiben.', 'Replaces passive tree, gems and equipment with the poe.ninja state. Name, notes, tags and atlas stay.')}</p></div>` : ''}
-      <p class="muted small">${L('Angelegt', 'Created')}: ${fmtDate(p.created || p.updated)} · ${L('Geändert', 'Updated')}: ${fmtDate(p.updated)}</p>
-    </div></div>`;
+          <label class="bp-auto small"><input type="checkbox" data-action="build-auto" data-id="${p.id}" ${m.src.auto === false ? '' : 'checked'}> ${L('Automatisch beim Öffnen (höchstens alle 15 Min.)', 'Automatically when opened (at most every 15 min)')}</label></div>
+        <p class="muted small">${L('Überschreibt Passivbaum, Gems und Ausrüstung mit dem Stand auf poe.ninja. Name, Notizen, Stichworte und Atlas bleiben.', 'Replaces passive tree, gems and equipment with the poe.ninja state. Name, notes, tags and atlas stay.')}</p>
+        ${window.STATIC ? '' : `<div class="bp-ninja-row"><button class="btn btn-sm" data-action="build-pob" data-id="${p.id}">${icon('external')}${L('In Path of Building öffnen', 'Open in Path of Building')}</button></div>
+        <p class="muted small">${L('Lädt diesen Charakter in Path of Building (PoE 2). Dort kannst du z. B. einen Ring einfügen und beim Darüberfahren sehen, wie sich Schaden, Leben und Widerstände ändern.', 'Loads this character into Path of Building (PoE 2). There you can e.g. paste a ring and hover it to see how damage, life and resistances change.')}</p>`}</div>` : ''}`;
 }
 
 
@@ -284,7 +372,6 @@ function gearTab(p) {
       <div class="seg bp-sets"><button class="${set === 1 ? 'on' : ''}" data-action="build-set" data-set="1">Set 1</button><button class="${set === 2 ? 'on' : ''}" data-action="build-set" data-set="2">Set 2</button></div>
       <div class="bp-doll">${main.map((k) => slotBox(p, k)).join('')}</div>
       <div class="bp-belt-row">${['Flask1', 'Charm1', 'Charm2', 'Charm3', 'Flask2'].map((k) => slotBox(p, k)).join('')}</div>
-      ${ITEMDB?.game ? `<p class="muted small bp-src">${L('Bilder und Item-Namen: RePoE (aus den Spieldateien), Stand', 'Images and item names: RePoE (from the game files), version')} ${esc(ITEMDB.game)}</p>` : ''}
     </div>
     <div class="bp-item-panel">${sel ? itemPanel(sel, BUILDS.slot) : `<p class="muted">${L('Klicke auf einen Platz, um ein Item einzutragen oder anzusehen.', 'Click a slot to add or view an item.')}</p>
       <p class="muted small">${L('Tipp: Im Spiel mit der Maus auf ein Item zeigen, Strg+C drücken und den Text hier einfügen – dann stehen Name, Grundtyp und alle Mods drin.', 'Tip: hover an item in game, press Ctrl+C and paste the text here – name, base type and all mods are filled in.')}</p>`}</div>
@@ -600,13 +687,6 @@ function openGemEditor(p, i, j) {
 }
 
 /** Keystones/Notables kurz für die Übersicht */
-function treeSummary(p) {
-  if (!TREE.nodes || !p.nodes.length) return '';
-  const { keystones, notables } = statSummary(p.nodes);
-  return `${keystones.length ? `<h3>Keystones</h3><div>${keystones.map((n) => `<div class="ts-key">${esc(n.n)}</div>`).join('')}</div>` : ''}
-    ${notables.length ? `<h3>Notables (${notables.length})</h3><div class="ts-notables">${notables.map((n) => `<span>${esc(n.n)}</span>`).join('')}</div>` : ''}`;
-}
-
 /* ------------------------------------------------------------ Passiv- und Atlas-Baum direkt im Build */
 function atlasChoice(p) {
   const plans = D.atlas || [];
@@ -642,6 +722,7 @@ function renderBuilds() {
   if (!buildsEl || view.type !== 'builds') return;
   const p = view.id && D.trees.find((t) => t.id === view.id);
   if (view.id && !p) { view = { type: 'builds' }; }
+  if (p) autoRefresh(p);
   // Jeder Build zeigt seinen eigenen Baum (Liga) – Übersicht/Notables brauchen dessen Daten
   if (p && planLine(p) !== TREE.line && BUILDS.tab !== 'tree') {
     if (TREE.lines[planLine(p)]) useLine(planLine(p));
@@ -665,9 +746,14 @@ function renderBuilds() {
   const q = $('#bp-q', buildsEl);
   q?.addEventListener('input', () => { BUILDS.filter = q.value; const pos = q.selectionStart; renderBuilds(); const n = $('#bp-q', buildsEl); n.focus(); n.setSelectionRange(pos, pos); });
   $('#bp-cls', buildsEl)?.addEventListener('change', (ev) => { BUILDS.cls = ev.target.value; renderBuilds(); });
-  const notes = $('#bp-notes', buildsEl);
-  notes?.addEventListener('change', () => { p.notes = notes.value; p.updated = now(); persist(); });
-  if (p && BUILDS.tab === 'gems') bindGemPickers(p);
+  buildsEl.querySelectorAll('textarea[data-note]').forEach((ta) => ta.addEventListener('change', () => {
+    const k = ta.dataset.note;
+    if (p[k] && typeof p[k] === 'object') return;   // notes = Knoten-Notizen aus einer Build-Datei → nicht überschreiben
+    if (ta.value.trim()) p[k] = ta.value; else delete p[k];
+    p.updated = now(); persist();
+  }));
+  if (p && BUILDS.tab === 'overview') { bindGemPickers(p); buildsEl.querySelectorAll('textarea[data-note]').forEach(autoGrow); }
+  if (p && BUILDS.tab === 'log') { bindLogChar(p); updateBuildLog(); }
 }
 
 PAGES.builds = {
@@ -703,6 +789,7 @@ Object.assign(ACTIONS, {
       { icon: 'share', label: L('Teilen / exportieren …', 'Share / export …'), run: () => openExport(p.id) },
       { icon: 'code', label: L('Plan-Code kopieren', 'Copy plan code'), run: async () => copy(await planCode(p)) },
       ...(p.meta?.src?.url ? [{ icon: 'refresh', label: L('Von poe.ninja aktualisieren', 'Refresh from poe.ninja'), run: () => runRefresh(p, false) }] : []),
+      ...(p.meta?.src?.url && !window.STATIC ? [{ icon: 'external', label: L('In Path of Building öffnen', 'Open in Path of Building'), run: () => openInPoB(p) }] : []),
       '-',
       { icon: 'up', label: L('Nach oben', 'Move up'), off: k <= 0 || filtered, run: () => moveBuild(p, -1) },
       { icon: 'down', label: L('Nach unten', 'Move down'), off: k >= same.length - 1 || filtered, run: () => moveBuild(p, 1) },
@@ -713,15 +800,14 @@ Object.assign(ACTIONS, {
   'build-open': (a, ev) => {
     if (ev.target.closest('.bp-fav, .bp-more')) return;
     BUILDS.tab = 'overview'; TREE.edit = false; BUILDS.slot = null; setView({ type: 'builds', id: a.dataset.id });
-    const p = D.trees.find((t) => t.id === a.dataset.id), src = p?.meta?.src;
-    if (src?.url && src.auto !== false && Date.now() - Date.parse(src.at || 0) > 3600e3) runRefresh(p, true);
   },
   'build-refresh': (a) => { const p = D.trees.find((t) => t.id === a.dataset.id); if (p) runRefresh(p, false); },
+  'build-pob': (a) => { const p = D.trees.find((t) => t.id === a.dataset.id); if (p?.meta?.src?.url) openInPoB(p); },
   'build-auto': (a) => { const p = D.trees.find((t) => t.id === a.dataset.id); if (!p?.meta?.src) return; p.meta.src.auto = a.checked; persist(); },
-  'build-tab': (a) => { BUILDS.tab = a.dataset.tab; renderBuilds(); },
+  'build-tab': (a) => { BUILDS.tab = tabOf(a.dataset.tab); renderBuilds(); scrollToPart(a.dataset.tab); },
   'gem-edit': (a) => openGemEditor(curBuild(), +a.dataset.i, a.dataset.j != null ? +a.dataset.j : null),
   'build-atlas-new': () => {
-    const p = curBuild(), a = { id: uid(), name: p.name, nodes: [], updated: now() };
+    const p = curBuild(), a = { id: uid(), name: p.name, tv: window.ATLAS.lineFor(planLine(p)), nodes: [], updated: now() };   // Atlas der Liga des Builds
     (D.atlas ||= []).push(a); p.atlas = a.id; p.updated = now(); persist(); renderBuilds(); window.ATLAS.setEdit(true); window.ATLAS.update();
   },
   'build-atlas-link': () => { const p = curBuild(); p.atlas = $('#bp-atlas-pick').value; p.updated = now(); persist(); renderBuilds(); },

@@ -54,7 +54,13 @@
         }
         case 'tree/versions': return file('static/tree-versions.json');
         case 'items': return file('static/items.json');
-        case 'atlas': return file('static/atlas.json');
+        case 'atlas': {   // ältere Atlas-Linien (Pläne aus früheren Ligen): static/atlas-<linie>.json, soweit mitgebaut
+          const v = q.get('v');
+          if (!v) return file('static/atlas.json');
+          const r = await file(`static/atlas-${encodeURIComponent(v)}.json`);
+          return r.ok ? r : fail(404, L(`Atlas ${v} gibt es in der Handy-Version nicht.`, `Atlas ${v} is not available in the phone version.`));
+        }
+        case 'atlas/versions': return file('static/atlas-versions.json');
         case 'craft': return q.get('page') ? file(`static/craft/${encodeURIComponent(q.get('page'))}.json`) : file('static/craft/index.json');
         case 'market/leagues': {
           const r = await CLOUD.proxy({ kind: 'leagues', ...(q.get('all') === '1' ? { all: '1' } : {}) });

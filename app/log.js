@@ -46,6 +46,7 @@ function refreshLogViews() {
   if (!$('#modal-root').children.length && !query) {
     if (view.type === 'log') renderLog($('#content'));
     else if (view.type === 'home') renderContent();
+    else if (view.type === 'builds' && typeof updateBuildLog === 'function') updateBuildLog();
   }
   renderSidebar();
 }
@@ -62,27 +63,38 @@ async function copyCmd(text) {
 }
 
 /* ---------------------------------------------------------- Auswertung */
-function sessionEvents() {
-  const s = LOG.state?.sessionStart;
-  return s ? LOG.events.filter((e) => e.t >= s) : LOG.events;
+/** Charaktere aus dem ganzen Log (Server: Spielzeit, Tode, Level, Akte) – höchstens alle 10 s neu, und nur wenn neue Zeilen kamen.
+ *  `then` wird aufgerufen, wenn sich etwas geändert hat (zum Neuzeichnen). */
+let charsAt = 0, charsId = -1, charsBusy = null;
+function loadChars(then) {
+  if (window.STATIC || !LOG.status?.found) return;
+  if (charsBusy || (charsId === LOG.lastId && LOG.chars) || Date.now() - charsAt < 10000) return;
+  charsAt = Date.now();
+  const id = LOG.lastId;
+  charsBusy = fetch('api/log/chars').then((r) => r.json()).then((j) => {
+    const before = JSON.stringify(LOG.chars || null);
+    LOG.chars = j.chars || [];
+    charsId = id;
+    if (JSON.stringify(LOG.chars) !== before) then?.();
+  }).catch(() => {}).finally(() => { charsBusy = null; });
 }
+const findChar = (name) => (LOG.chars || []).find((c) => c.name === name) || null;
 
-function characters() {
-  const map = new Map();
-  for (const e of LOG.events) {
-    if (e.type !== 'level') continue;
-    if (!map.has(e.character)) map.set(e.character, { name: e.character, cls: e.cls, levels: [] });
-    map.get(e.character).levels.push({ t: e.t, level: e.level });
-  }
-  return [...map.values()].sort((a, b) => b.levels.at(-1).t.localeCompare(a.levels.at(-1).t));
-}
-
-/** Aktive Zeit: Lücken über 10 Minuten zwischen Ereignissen zählen als Pause */
-function activeTime(from, to) {
-  const ts = LOG.events.filter((e) => e.t >= from && e.t <= to).map((e) => +parseT(e.t));
-  let sum = 0;
-  for (let i = 1; i < ts.length; i++) { const gap = ts[i] - ts[i - 1]; if (gap < 600000) sum += gap; }
-  return sum;
+/** Akte eines Charakters als Tabelle: Spielzeit (Balken), Level von–bis, Tode, fertig am; unten die Summe */
+function actTable(c) {
+  if (!c?.acts?.length) return `<p class="muted small">${L('Noch keine Akte im Log – sobald der Charakter ein Kampagnen-Gebiet betritt, erscheinen sie hier.', 'No acts in the log yet – they show up once the character enters a campaign zone.')}</p>`;
+  const max = Math.max(...c.acts.map((a) => a.played), 1);
+  const sum = c.acts.reduce((s, a) => s + a.played, 0), deaths = c.acts.reduce((s, a) => s + a.deaths, 0);
+  const rows = c.acts.map((a) => `<tr><td><b>${L('Akt', 'Act')} ${a.act}</b></td>
+      <td class="act-time"><span class="act-bar" style="width:${Math.max(3, (a.played / max) * 100).toFixed(1)}%"></span><span>${dur(a.played * 1000)}</span></td>
+      <td>${a.lv[0]} → ${a.lv[1]}</td><td>${a.deaths}</td>
+      <td class="muted">${a.end ? `${dayOf(a.end)}, ${timeOf(a.end)}` : `<span class="act-open">${L('läuft', 'in progress')}</span>`}</td></tr>`).join('');
+  return `<table class="act-table">
+    <thead><tr><th>${L('Akt', 'Act')}</th><th>${L('Spielzeit', 'Play time')}</th><th>Level</th><th>${L('Tode', 'Deaths')}</th><th>${L('Fertig', 'Finished')}</th></tr></thead>
+    <tbody>${rows}</tbody>
+    <tfoot><tr><td>${c.done ? L('Kampagne', 'Campaign') : L('Bisher', 'So far')}</td><td>${dur(sum * 1000)}</td><td>${c.acts[0].lv[0]} → ${c.acts.at(-1).lv[1]}</td><td>${deaths}</td>
+      <td class="muted">${c.done ? `${L('Endgame', 'Endgame')}: ${dayOf(c.done)}, ${timeOf(c.done)}` : ''}</td></tr></tfoot></table>
+    <p class="muted small">${L('Spielzeit = Zeit, in der das Spiel lief und dieser Charakter aktiv war (aus der Client.txt). Ein Akt zählt vom ersten Betreten bis zum ersten Betreten des nächsten Akts; Zurückgehen später zählt nicht mehr dazu.', 'Play time = time the game was running with this character active (from Client.txt). An act counts from first entering it until first entering the next act; going back later is not counted.')}</p>`;
 }
 
 /* ---------------------------------------------------------- Ansicht */
@@ -105,17 +117,19 @@ function statusBox() {
 
 function liveCards() {
   const s = LOG.state || {};
-  const ses = sessionEvents();
-  const deaths = ses.filter((e) => e.type === 'death').length;
-  const lv = ses.filter((e) => e.type === 'level');
+  const deaths = s.session?.deaths ?? 0, lvUps = s.session?.levels ?? 0;
+  // Spiel zu (über 30 Min. keine Zeile)? Dann feste Dauer bis zur letzten Zeile statt weiterlaufender Uhr
+  const over = s.lastLine && Date.now() - parseT(s.lastLine) > 30 * 60000;
+  const ch = findChar(s.character);
+  loadChars(() => { if (view.type === 'log') renderLog($('#content')); });
   return `<div class="live-cards">
     <div class="live-card"><span class="lc-label">${L('Charakter', 'Character')}</span>
-      <b>${esc(s.character || '–')}</b><small>${s.class ? `${esc(s.class)} · Level ${s.level}` : L('Noch kein Level-Up im Log', 'No level-up in the log yet')}</small></div>
+      <b>${esc(s.character || '–')}</b><small>${s.class ? `${esc(s.class)} · Level ${s.level}${ch ? ` · ${ch.deaths} ${ch.deaths === 1 ? L('Tod', 'death') : L('Tode', 'deaths')} · ${dur(ch.played * 1000)} ${L('gespielt', 'played')}` : ''}` : L('Noch kein Level-Up im Log', 'No level-up in the log yet')}</small></div>
     <div class="live-card"><span class="lc-label">${L('Gebiet', 'Zone')}</span>
-      <b>${esc(s.zone || '–')}</b><small>${s.areaLevel ? `${L('Gebietsstufe', 'Area level')} ${s.areaLevel} · ` : ''}${s.zoneSince ? `${L('seit', 'for')} <span data-since="${s.zoneSince}">${dur(Date.now() - parseT(s.zoneSince))}</span>` : ''}</small></div>
-    <div class="live-card"><span class="lc-label">${L('Sitzung', 'Session')}</span>
-      <b>${s.sessionStart ? `<span data-since="${s.sessionStart}">${dur(Date.now() - parseT(s.sessionStart))}</span>` : '–'}</b>
-      <small>${lv.length} Level-Ups · ${deaths} ${deaths === 1 ? L('Tod', 'death') : L('Tode', 'deaths')}</small></div>
+      <b>${esc(s.zone || '–')}</b><small>${s.areaLevel ? `${L('Gebietsstufe', 'Area level')} ${s.areaLevel} · ` : ''}${s.zoneSince && !over ? `${L('seit', 'for')} <span data-since="${s.zoneSince}">${dur(Date.now() - parseT(s.zoneSince))}</span>` : ''}</small></div>
+    <div class="live-card"><span class="lc-label">${over ? L('Letzte Sitzung', 'Last session') : L('Sitzung', 'Session')}</span>
+      <b>${!s.sessionStart ? '–' : over ? dur(parseT(s.lastLine) - parseT(s.sessionStart)) : `<span data-since="${s.sessionStart}">${dur(Date.now() - parseT(s.sessionStart))}</span>`}</b>
+      <small>${over ? `${dayOf(s.sessionStart)} · ` : `${L('Seit Spielstart', 'Since game start')}: `}+${lvUps} Level · ${deaths} ${deaths === 1 ? L('Tod', 'death') : L('Tode', 'deaths')}</small></div>
   </div>`;
 }
 
@@ -132,7 +146,7 @@ function feedHTML() {
       const next = list[i - 1] && list.slice(0, i).reverse().find((x) => x.type === 'zone' || x.type === 'session');
       text = `<b>${esc(e.zone)}</b>${e.areaLevel ? ` <span class="muted">${L('Stufe', 'Level')} ${e.areaLevel}</span>` : ''}
         ${next ? `<span class="muted"> · ${dur(parseT(next.t) - parseT(e.t))}</span>` : ''}`;
-    } else if (e.type === 'level') text = L(`<b>${esc(e.character)}</b> ist jetzt Level <b>${e.level}</b>`, `<b>${esc(e.character)}</b> is now level <b>${e.level}</b>`);
+    } else if (e.type === 'level') text = L(`<b>${esc(e.character)}</b>${e.other ? ' (Mitspieler)' : ''} ist jetzt Level <b>${e.level}</b>`, `<b>${esc(e.character)}</b>${e.other ? ' (party member)' : ''} is now level <b>${e.level}</b>`);
     else if (e.type === 'death') text = `<b>${esc(e.character)}</b> ${L('ist gestorben', 'died')}${e.zone ? ` in ${esc(e.zone)}` : ''}`;
     else if (e.type === 'whisper') text = `<span class="muted">${e.dir === 'in' ? L('von', 'from') : L('an', 'to')}</span> <b>${esc(e.who)}</b>: ${esc(e.text)}`;
     else if (e.type === 'trade') text = e.result === 'accepted' ? L('Handel abgeschlossen', 'Trade completed') : L('Handel abgebrochen', 'Trade cancelled');
@@ -166,7 +180,7 @@ function tradesHTML() {
 }
 
 function levelChart(c) {
-  const pts = c.levels;
+  const pts = (c.levels || []).map(([t, level]) => ({ t, level }));
   if (pts.length < 2) return '';
   const t0 = +parseT(pts[0].t), t1 = +parseT(pts.at(-1).t);
   const maxL = Math.max(...pts.map((p) => p.level)), minL = Math.min(...pts.map((p) => p.level)) - 1;
@@ -179,25 +193,35 @@ function levelChart(c) {
   </svg>`;
 }
 
-function levelsHTML() {
-  const chars = characters();
-  if (!chars.length) return emptyBox(L('Noch keine Level-Ups im Log', 'No level-ups in the log yet'), L('Sobald ein Charakter aufsteigt, siehst du hier seinen Verlauf – praktisch zum Messen deiner Kampagnen-Zeit.', 'Once a character levels up you will see its progress here – handy for timing your campaign.'), false);
-  return chars.map((c) => {
-    const first = c.levels[0], last = c.levels.at(-1);
-    const wall = parseT(last.t) - parseT(first.t);
-    const active = activeTime(first.t, last.t);
-    const rows = c.levels.slice().reverse().slice(0, 40).map((l, i, arr) => {
-      const prev = arr[i + 1];
-      return `<tr><td>Level ${l.level}</td><td>${dayOf(l.t)}, ${timeOf(l.t)}</td><td class="muted">${prev ? `+${dur(parseT(l.t) - parseT(prev.t))}` : ''}</td></tr>`;
-    }).join('');
-    return `<div class="char-block">
-      <div class="char-head"><div><h3>${esc(c.name)}</h3><span class="muted">${esc(c.cls)} · Level ${first.level} → ${last.level}</span></div>
-        <div class="char-stats"><div class="stat"><b>${dur(active)}</b><span>${L('aktive Zeit', 'active time')}</span></div>
-          <div class="stat"><b>${dur(wall)}</b><span>${L('inkl. Pausen', 'incl. breaks')}</span></div></div></div>
-      ${levelChart(c)}
-      <details><summary>${L('Alle Level-Ups', 'All level-ups')}</summary><table class="lv-table">${rows}</table></details>
-    </div>`;
+/** Kopf mit Zahlen eines Charakters (auch im Build verwendet) */
+function charStats(c) {
+  return `<div class="char-stats">
+    <div class="stat"><b>${dur(c.played * 1000)}</b><span>${L('Spielzeit', 'Play time')}</span></div>
+    ${c.campaign != null ? `<div class="stat"><b>${dur(c.campaign * 1000)}</b><span>${L('Kampagne', 'Campaign')}</span></div>` : ''}
+    <div class="stat"><b>${c.deaths}</b><span>${L('Tode', 'Deaths')}</span></div></div>`;
+}
+
+function charBlock(c) {
+  const rows = (c.levels || []).slice().reverse().map(([t, level], i, arr) => {
+    const prev = arr[i + 1];
+    return `<tr><td>Level ${level}</td><td>${dayOf(t)}, ${timeOf(t)}</td><td class="muted">${prev ? `+${dur(parseT(t) - parseT(prev[0]))}` : ''}</td></tr>`;
   }).join('');
+  return `<div class="char-block">
+    <div class="char-head"><div><h3>${esc(c.name)}</h3><span class="muted">${esc(c.cls || '')} · Level ${c.level || '–'}${c.last ? ` · ${L('zuletzt', 'last played')} ${dayOf(c.last)}` : ''}</span></div>${charStats(c)}</div>
+    ${actTable(c)}
+    ${levelChart(c)}
+    ${rows ? `<details><summary>${L('Alle Level-Ups', 'All level-ups')}</summary><table class="lv-table">${rows}</table></details>` : ''}
+  </div>`;
+}
+
+function levelsHTML() {
+  loadChars(() => { if (view.type === 'log') renderLog($('#content')); });
+  const chars = LOG.chars;
+  if (!chars) return `<div class="empty"><span class="spinner"></span>${L('Lade …', 'Loading …')}</div>`;
+  if (!chars.length) return emptyBox(L('Noch keine Charaktere im Log', 'No characters in the log yet'), L('Sobald ein Charakter aufsteigt, siehst du hier Spielzeit, Tode und die Zeit pro Akt.', 'Once a character levels up you will see play time, deaths and the time per act here.'), false);
+  const recent = chars.slice(0, 3), older = chars.slice(3);
+  return recent.map(charBlock).join('')
+    + (older.length ? `<details class="char-older"><summary>${L(`${older.length} weitere Charaktere`, `${older.length} more characters`)}</summary>${older.map(charBlock).join('')}</details>` : '');
 }
 
 function renderLog(el) {
@@ -209,7 +233,7 @@ function renderLog(el) {
     `<div class="seg">
       <button class="${tab === 'feed' ? 'on' : ''}" data-action="log-tab" data-tab="feed">${L('Verlauf', 'History')}</button>
       <button class="${tab === 'trades' ? 'on' : ''}" data-action="log-tab" data-tab="trades">${L('Handel', 'Trades')}${trades ? ` (${trades})` : ''}</button>
-      <button class="${tab === 'levels' ? 'on' : ''}" data-action="log-tab" data-tab="levels">Level</button></div>`)
+      <button class="${tab === 'levels' ? 'on' : ''}" data-action="log-tab" data-tab="levels">${L('Charaktere', 'Characters')}</button></div>`)
     + statusBox() + liveCards()
     + (tab === 'trades' ? tradesHTML() : tab === 'levels' ? levelsHTML() : feedHTML());
   el.scrollTop = scroll;

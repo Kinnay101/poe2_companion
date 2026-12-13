@@ -13,15 +13,45 @@
   const treeLabel = (t) => TREE_NAMES[t] ? L(...TREE_NAMES[t]) : t;
 
   /* ---------------------------------------------------------- Laden */
-  async function load(refresh = false) {
+  /* Atlas-Linien wie beim Passivbaum: eine Linie = Hauptversion = Liga („0.5“, „1.0“). Jeder Plan hat `tv`; fehlt es,
+     stammt er aus der Zeit vor 1.0 (LEGACY). A.lines[linie] = vorbereitete Daten, useLine() macht eine Linie aktiv. */
+  const LEGACY = '0.5';
+  const PER_LINE = ['data', 'masters', 'masterNames', 'nodes', 'adj', 'edges', 'trees'];
+  A.lines = {}; A.line = null; A.current = null; A.versions = null;
+  const planLine = (p) => p?.tv || (p === A.sb ? A.current : LEGACY) || A.current;
+  const lineLabel = (l) => `${L('Atlas', 'Atlas')} ${l}`;
+  async function loadVersions() {
+    try {
+      const r = await fetch('api/atlas/versions'), j = await r.json();
+      if (r.ok) { A.current = j.current; A.versions = j.lines || []; }
+    } catch { /* offline: nur was schon da ist */ }
+    A.versions ||= [];
+  }
+  async function fetchLine(line, refresh = false) {
+    const q = [line && line !== A.current ? `v=${encodeURIComponent(line)}` : '', refresh ? 'refresh=1' : ''].filter(Boolean).join('&');
+    const r = await fetch('api/atlas' + (q ? '?' + q : '')), j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    if (!A.current && j.line) A.current = j.line;
+    prepare(j);
+    const key = line || j.line;
+    A.lines[key] = Object.fromEntries(PER_LINE.map((k) => [k, A[k]]));
+    A.line = key;
+    // Pläne dieser Linie an einen neuen Stand anpassen (fehlende Knoten raus) – nie Pläne einer anderen Linie
+    for (const p of D.atlas || []) if (planLine(p) === key) p.nodes = p.nodes.filter((id) => A.nodes.has(id));
+    if (A.sb && planLine(A.sb) === key) A.sb.nodes = A.sb.nodes.filter((id) => A.nodes.has(id));
+  }
+  function useLine(line) { Object.assign(A, A.lines[line]); A.line = line; }
+  async function ensureLine(line) {
     A.error = null;
     try {
-      const r = await fetch('api/atlas' + (refresh ? '?refresh=1' : ''));
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error);
-      prepare(j);
-    } catch (err) { A.error = err.message; }
+      if (!line || !A.lines[line]) await fetchLine(line);
+      useLine(line || A.line);
+      return true;
+    } catch (err) { A.error = err.message; return false; }
   }
+  /** Linie für einen neuen Plan: die des Builds (falls es den Atlas dieser Liga gibt), sonst die aktuelle */
+  const lineFor = (l) => { const ls = (A.versions || []).map((v) => v.line); return l && (ls.includes(l) || !ls.length) ? l : (A.current || l || LEGACY); };
+  loadVersions();   // gleich beim Start: neue Pläne brauchen die aktuelle Linie
 
   function prepare(data) {
     A.data = data;
@@ -45,7 +75,44 @@
       return { id: t, root: t === 'main' ? [...A.nodes.values()].find((n) => n.k === 'root' && !n.sub)?.id : sub[t].root,
         bg: sub[t]?.bg, image: sub[t]?.image, cx: (b[0] + b[2]) / 2, cy: (b[1] + b[3]) / 2, w: b[2] - b[0], h: b[3] - b[1] };
     });
-    for (const p of D.atlas) p.nodes = p.nodes.filter((id) => A.nodes.has(id));
+    // Höchstpunkte = alle Knoten des Bereichs (stimmt bei den Mechaniken mit den bekannten Zahlen überein: Breach 32, Delirium 31,
+    // Ritual 36, Abyss 35); im Hauptbaum gibt es weniger Punkte als Knoten → KNOWN_MAX
+    for (const t of A.trees) t.max = KNOWN_MAX[data.line]?.[t.id] || [...A.nodes.values()].filter((n) => treeOf(n) === t.id && usable(n) && n.k !== 'root').length;
+    layout();
+  }
+
+  /** Unterbäume ordentlich anordnen: links/rechts vom Hauptbaum je eine Spalte, alle Rahmen gleich groß, mit Abstand
+   *  (in den Daten liegen sie so dicht, dass sich die Rahmen überlappen). Verschiebt Knoten und Bogen-Mittelpunkte. */
+  const PAD = 240, TOP = 320, GAP = 200;
+  /** Höchstpunkte im Hauptbaum laut Guides (12/2026; nicht aus den Spieldaten): 1.0 = 75 von 80 Knoten, 0.5 = 301 von 336 */
+  const KNOWN_MAX = { '1.0': { main: 75 }, '0.5': { main: 301 } };
+  function layout() {
+    const main = A.trees.find((t) => t.id === 'main'), subs = A.trees.filter((t) => t.id !== 'main');
+    if (!main) return;
+    main.frame = [main.cx - main.w / 2 - PAD, main.cy - main.h / 2 - PAD - TOP, main.cx + main.w / 2 + PAD, main.cy + main.h / 2 + PAD];
+    if (!subs.length) return;
+    const W = Math.max(...subs.map((t) => t.w)), H = Math.max(...subs.map((t) => t.h));
+    const fw = W + 2 * PAD, fh = H + 2 * PAD + TOP;
+    // Seite nach der ursprünglichen Lage (links/rechts vom Hauptbaum), dann ausgleichen – in älteren Atlanten liegen die
+    // Unterbäume teils im Hauptbaum oder alle auf einer Seite; die Spalten kommen immer neben den Rahmen des Hauptbaums.
+    const left = subs.filter((t) => t.cx < main.cx).sort((a, b) => a.cy - b.cy);
+    const right = subs.filter((t) => t.cx >= main.cx).sort((a, b) => a.cy - b.cy);
+    while (left.length - right.length > 1) right.push(left.splice(left.reduce((m, t, i) => (t.cx > left[m].cx ? i : m), 0), 1)[0]);
+    while (right.length - left.length > 1) left.push(right.splice(right.reduce((m, t, i) => (t.cx < right[m].cx ? i : m), 0), 1)[0]);
+    const shift = {};
+    for (const [side, colX] of [[left, main.frame[0] - GAP * 2 - fw / 2], [right, main.frame[2] + GAP * 2 + fw / 2]]) {
+      side.sort((a, b) => a.cy - b.cy);
+      let y = main.cy - (side.length * fh + (side.length - 1) * GAP) / 2;
+      for (const t of side) {
+        const cy = y + TOP + PAD + H / 2;   // Mitte des Bereichs unter der Überschrift
+        shift[t.id] = [colX - t.cx, cy - t.cy];
+        t.frame = [colX - fw / 2, y, colX + fw / 2, y + fh];
+        t.cx = colX; t.cy = cy;
+        y += fh + GAP;
+      }
+    }
+    for (const n of A.nodes.values()) { const d = shift[treeOf(n)]; if (d) { n.x += d[0]; n.y += d[1]; } }
+    for (const e of A.edges) { const d = shift[treeOf(e.a)]; if (d && e.cx != null) { e.cx += d[0]; e.cy += d[1]; } }
   }
 
   function img(path) {
@@ -60,9 +127,39 @@
   }
 
   /* ---------------------------------------------------------- Pläne */
+  /** Seite „Atlas-Baum“ = freier Betrachter wie „Skill Tree“: immer klickbar, Stand nur im localStorage (kein Plan).
+   *  Gespeicherte Pläne gibt es nur in Builds und Einträgen (eingebettet, ändern nach „Bearbeiten“). */
+  const SB_KEY = 'poe2c-atlasview';
+  function sandbox() {
+    if (!A.sb) {
+      try { A.sb = JSON.parse(localStorage.getItem(SB_KEY) || 'null'); } catch { /* egal */ }
+      if (!A.sb) {   // erster Start: den größten Plan übernehmen, der an nichts hängt (früher auf dieser Seite angelegt)
+        const used = new Set([...(D.trees || []).map((t) => t.atlas), ...(D.entries || []).map((e) => e.atlas)]);
+        const free = (D.atlas || []).filter((a) => !used.has(a.id)).sort((a, b) => b.nodes.length - a.nodes.length)[0];
+        A.sb = free ? JSON.parse(JSON.stringify({ tv: planLine(free), nodes: free.nodes, opts: free.opts, masters: free.masters, master: free.master })) : {};
+      }
+      A.sb.name = L('Atlas', 'Atlas'); A.sb.nodes ||= []; A.sb.opts ||= {}; A.sb.masters ||= {};
+      if (!A.sb.master) delete A.sb.master;
+    }
+    return A.sb;
+  }
+  const editing = () => !A.embed || A.edit;
+  /** Änderung speichern: Betrachter → localStorage, Plan → Datei */
+  function save(p) {
+    if (p === A.sb) { const { name, ...rest } = p; localStorage.setItem(SB_KEY, JSON.stringify(rest)); return; }
+    p.updated = now(); persist();
+  }
+  /** Änderung mit „Rückgängig“ (nur dieser Plan) */
+  function change(msg, fn) {
+    const p = plan(), before = JSON.stringify(p);
+    fn(p); save(p); refresh();
+    toast(msg, { label: L('Rückgängig', 'Undo'), fn: async () => { for (const k of Object.keys(p)) delete p[k]; Object.assign(p, JSON.parse(before)); save(p); await relineRefresh(); } });
+  }
+
   function plan() {
+    if (!A.embed) return sandbox();
     let p = D.atlas.find((t) => t.id === A.planId) || D.atlas[0];
-    if (!p) { p = { id: uid(), name: L('Mein Atlas', 'My atlas'), nodes: [], updated: now() }; D.atlas.push(p); persist(); }
+    if (!p) { p = { id: uid(), name: L('Mein Atlas', 'My atlas'), tv: lineFor(null), nodes: [], updated: now() }; D.atlas.push(p); persist(); }
     A.planId = p.id;
     p.opts ||= {}; p.masters ||= {};
     return p;
@@ -138,27 +235,25 @@
         <button class="icon-btn" data-action="atlas-import" title="${L('Code einfügen', 'Paste code')}">${icon('download')}</button>
         <button class="icon-btn" data-action="atlas-share" title="${L('Als Code teilen', 'Share as code')}">${icon('share')}</button>
         ${A.entry ? `<button class="icon-btn" data-action="atlas-rename" title="${L('Umbenennen', 'Rename')}">${icon('edit')}</button>
-        <button class="icon-btn" data-action="entry-atlas-unlink" data-entry="${A.entry}" title="${L('Verknüpfung mit diesem Eintrag lösen (der Plan bleibt im Atlas-Baum)', 'Unlink from this entry (the plan stays in the atlas tree)')}">${icon('x')}</button>`
-        : `<button class="icon-btn" data-action="build-atlas-unlink" title="${L('Verknüpfung mit diesem Build lösen (der Plan bleibt im Atlas-Baum)', 'Unlink from this build (the plan stays in the atlas tree)')}">${icon('x')}</button>`}
-      </div>` + barRest(p, pts) : `
+        <button class="icon-btn" data-action="entry-atlas-unlink" data-entry="${A.entry}" title="${L('Verknüpfung mit diesem Eintrag lösen (der Plan bleibt gespeichert und lässt sich wieder verknüpfen)', 'Unlink from this entry (the plan stays saved and can be linked again)')}">${icon('x')}</button>`
+        : `<button class="icon-btn" data-action="build-atlas-unlink" title="${L('Verknüpfung mit diesem Build lösen (der Plan bleibt gespeichert und lässt sich wieder verknüpfen)', 'Unlink from this build (the plan stays saved and can be linked again)')}">${icon('x')}</button>`}
+      </div>${planLine(p) !== A.current && A.current ? `<button class="btn btn-sm tb-line" data-action="atlas-convert" title="${esc(L(`Dieser Plan nutzt den Atlas ${planLine(p)} (seine Liga). Klick: auf den aktuellen Atlas ${A.current} umstellen`, `This plan uses the ${planLine(p)} atlas (its league). Click: switch to the current atlas ${A.current}`))}">${icon('map')}${esc(lineLabel(planLine(p)))}</button>` : ''}` + barRest(p, pts) : `
       <div class="tb-group">
-        <select class="select" data-change="atlas-plan">${D.atlas.map((t) => `<option value="${t.id}" ${t.id === p.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
-        <button class="icon-btn" data-action="atlas-new" title="${L('Neuer Plan', 'New plan')}">${icon('plus')}</button>
-        <button class="icon-btn" data-action="atlas-rename" title="${L('Umbenennen', 'Rename')}">${icon('edit')}</button>
+        ${(A.versions || []).length > 1 ? `<select class="select" data-change="atlas-line" title="${L('Atlas-Version (Liga)', 'Atlas version (league)')}">${A.versions.map((v) => `<option value="${esc(v.line)}" ${v.line === A.line ? 'selected' : ''}>${esc(lineLabel(v.line))}</option>`).join('')}</select>` : ''}
         <button class="icon-btn" data-action="atlas-import" title="${L('Code einfügen', 'Paste code')}">${icon('download')}</button>
         <button class="icon-btn" data-action="atlas-share" title="${L('Als Code teilen', 'Share as code')}">${icon('share')}</button>
-        <button class="icon-btn" data-action="atlas-delete" title="${L('Plan löschen', 'Delete plan')}">${icon('trash')}</button>
       </div>` + barRest(p, pts);
     const input = $a('#at-search');
     input.addEventListener('input', () => { A.search = input.value; runSearch(); });
     input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); nextResult(ev.shiftKey ? -1 : 1); } });
   }
   const barRest = (p, pts) => `
-      <div class="seg at-jump">${A.trees.map((t) => `<button data-action="atlas-jump" data-tree="${t.id}">${esc(treeLabel(t.id))}${pts[t.id] ? ` <b>${pts[t.id]}</b>` : ''}</button>`).join('')}</div>
+      <div class="seg at-jump">${A.trees.map((t) => `<button data-action="atlas-jump" data-tree="${t.id}">${esc(treeLabel(t.id))} <span class="at-pts ${pts[t.id] ? 'on' : ''}"><b>${pts[t.id] || 0}</b>/${t.max}</span></button>`).join('')}</div>
       <label class="search tree-search">${icon('search')}<input id="at-search" placeholder="${L('Knoten suchen …', 'Search nodes …')}" value="${esc(A.search)}" spellcheck="false">
         <span class="muted small" id="at-count">${A.search.length > 1 ? A.results.length : ''}</span></label>
       ${A.masters.length ? masterButton(p) : ''}
-      <button class="btn btn-sm ${A.edit ? 'btn-primary' : ''}" data-action="atlas-edit">${A.edit ? `${icon('check')}${L('Fertig', 'Done')}` : `${icon('edit')}${L('Bearbeiten', 'Edit')}`}</button>
+      ${editing() ? `<button class="icon-btn" data-action="atlas-reset" title="${L('Zurücksetzen', 'Reset')}">${icon('refresh')}</button>` : ''}
+      ${A.embed ? `<button class="btn btn-sm ${A.edit ? 'btn-primary' : ''}" data-action="atlas-edit">${A.edit ? `${icon('check')}${L('Fertig', 'Done')}` : `${icon('edit')}${L('Bearbeiten', 'Edit')}`}</button>` : ''}
       <button class="icon-btn ${A.side ? 'on' : ''}" data-action="atlas-side" title="${L('Zusammenfassung', 'Summary')}">${icon('sidebar')}</button>`;
 
   function runSearch() {
@@ -232,10 +327,10 @@
       <div class="modal-foot"><button class="btn btn-ghost" id="at-unalloc">${L('Knoten entfernen', 'Remove node')}</button><span class="spacer"></span>
         <button class="btn btn-ghost" data-action="close-modal">${run ? L('Aufhören', 'Stop') : fresh ? L('Später wählen', 'Choose later') : L('Schließen', 'Close')}</button></div>`, { small: true });
     m.querySelectorAll('.at-choice').forEach((b) => b.onclick = () => {
-      p.opts[n.id] = +b.dataset.i; p.updated = now(); persist(); closeModal(); refresh();
+      p.opts[n.id] = +b.dataset.i; save(p); closeModal(); refresh();
       if (run && openOpts(p).length) setTimeout(nextOpt, 120);   // gleich die nächste offene Auswahl
     });
-    $('#at-unalloc', m).onclick = () => { closeModal(); p.nodes = p.nodes.filter((id) => id !== n.id); prune(p); p.updated = now(); persist(); refresh(); };
+    $('#at-unalloc', m).onclick = () => { closeModal(); p.nodes = p.nodes.filter((id) => id !== n.id); prune(p); save(p); refresh(); };
   }
 
   function masterHtml() {
@@ -246,8 +341,8 @@
     return `<div class="seg at-mtabs">${A.masterNames.map((m, i) => `<button class="${m === name ? 'on' : ''}" data-action="atlas-mtab" data-i="${i}">${m === act ? `${icon('star')}` : ''}${esc(m)} <b>${(p.masters[m] || []).length}</b></button>`).join('')}</div>
       <div class="at-mhead">${L('Gewählt', 'Selected')}: <b>${picks.length}</b> / ${MASTER_PICKS}
         ${name === act ? `<span class="at-mactive">${icon('star')}${L('Aktiver Meister', 'Active master')}</span>`
-          : picks.length && A.edit ? `<button class="btn btn-sm" data-action="atlas-mactive" data-name="${esc(name)}">${L('Als aktiven Meister setzen', 'Make active master')}</button>` : ''}
-        ${A.edit ? '' : `<div class="at-mview">${icon('edit')}${L('Nur ansehen – zum Ändern im Atlas-Baum auf „Bearbeiten“ klicken.', 'View only – click “Edit” in the atlas tree to make changes.')}</div>`}
+          : picks.length && editing() ? `<button class="btn btn-sm" data-action="atlas-mactive" data-name="${esc(name)}">${L('Als aktiven Meister setzen', 'Make active master')}</button>` : ''}
+        ${editing() ? '' : `<div class="at-mview">${icon('edit')}${L('Nur ansehen – zum Ändern im Atlas-Baum auf „Bearbeiten“ klicken.', 'View only – click “Edit” in the atlas tree to make changes.')}</div>`}
         <div class="muted small">${L('Im Spiel ist immer nur ein Meister aktiv. Jede Reihe schaltest du über Aufgaben des Meisters frei. Die Auswahl der anderen Meister bleibt hier gespeichert, zählt aber nicht.', 'Only one master can be active in game. Each row is unlocked through the master’s missions. Picks for the other masters stay saved here but don’t count.')}</div></div>
       <div class="at-mgrid">${list.map((m) => `<button class="at-mcard ${picks.includes(m.name) ? 'on' : ''}" data-action="atlas-mpick" data-name="${esc(m.name)}" title="${esc(m.s.join(String.fromCharCode(10)))}">
           <img src="atlas-art/${esc(m.icon)}.webp" alt="" loading="lazy"><b>${esc(m.name)}</b><span class="at-mtier">T${m.tier}</span>
@@ -260,6 +355,12 @@
   const rerenderMasters = () => { const b = $a('#at-mbody'); if (b) b.innerHTML = masterHtml(); };
 
   const refresh = () => { bar(); tools(); side(); draw(); };
+  /** Nach einem Linienwechsel des Plans: Daten der Linie laden, dann neu zeichnen */
+  async function relineRefresh() {
+    const want = planLine(plan());
+    if (want !== A.line) { A.view = null; if (!(await ensureLine(want))) { toast(A.error); return; } runSearch(); }
+    refresh();
+  }
 
   /** Im Bearbeiten-Modus: alles skillen, offene Optionen der Reihe nach wählen */
   const openOpts = (p) => p.nodes.map((id) => A.nodes.get(id)).filter((n) => n?.o && p.opts?.[n.id] == null);
@@ -279,13 +380,12 @@
   function tools() {
     const el = $a('#at-tools');
     if (!el) return;
-    el.hidden = !A.edit;
-    if (!A.edit) return;
+    el.hidden = !editing();
+    if (!editing()) return;
     const p = plan(), open = openOpts(p).length, missing = allNodes().filter((id) => !p.nodes.includes(id)).length;
     el.innerHTML = `${missing ? `<button class="btn btn-sm" data-action="atlas-fill" title="${L('Alle Knoten in allen Bereichen skillen', 'Allocate every node in every area')}">${icon('check')}${L('Alles skillen', 'Allocate all')}</button>` : ''}
       ${open ? `<button class="btn btn-sm at-open" data-action="atlas-nextopt" title="${L('Die Knoten mit Auswahl nacheinander öffnen', 'Open the choice nodes one after another')}"><span class="at-q">?</span>${L(`${open} ${open === 1 ? 'Option' : 'Optionen'} wählen`, `Choose ${open} ${open === 1 ? 'option' : 'options'}`)}</button>` : ''}
-      ${!missing && !open ? `<span class="muted small">${L('Alles geskillt, alle Optionen gewählt.', 'Everything allocated, all options chosen.')}</span>` : ''}
-      <button class="icon-btn" data-action="atlas-reset" title="${L('Zurücksetzen', 'Reset')}">${icon('refresh')}</button>`;
+      ${!missing && !open ? `<span class="muted small">${L('Alles geskillt, alle Optionen gewählt.', 'Everything allocated, all options chosen.')}</span>` : ''}`;
   }
   function nextOpt() {
     const n = openOpts(plan())[0];
@@ -297,10 +397,11 @@
   /* ---------------------------------------------------------- Zeichnen */
   function fit(t) {
     const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (t?.frame) { const [a, b, c, d] = t.frame; A.view = { cx: (a + c) / 2, cy: (b + d) / 2, s: Math.min(w / (c - a + 300), h / (d - b + 300), 0.35) }; return; }
     if (t) { A.view = { cx: t.cx, cy: t.cy, s: Math.min(w / (t.w + 900), h / (t.h + 900), 0.35) }; return; }
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const n of A.nodes.values()) { x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); x1 = Math.max(x1, n.x); y1 = Math.max(y1, n.y); }
-    A.view = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, s: Math.min(w / (x1 - x0 + 800), h / (y1 - y0 + 800)) };
+    for (const x of A.trees) { const f = x.frame || [x.cx - x.w / 2, x.cy - x.h / 2, x.cx + x.w / 2, x.cy + x.h / 2]; x0 = Math.min(x0, f[0]); y0 = Math.min(y0, f[1]); x1 = Math.max(x1, f[2]); y1 = Math.max(y1, f[3]); }
+    A.view = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, s: Math.min(w / (x1 - x0 + 300), h / (y1 - y0 + 300)) };
   }
   function draw() { if (!canvas || !A.nodes || raf) return; raf = requestAnimationFrame(() => { raf = 0; paint(); }); }
 
@@ -311,7 +412,7 @@
     const { cx, cy, s } = A.view, p = plan(), alloc = new Set(p.nodes);
     const roots = new Set(A.trees.map((t) => t.root));
     const isOn = (id) => alloc.has(id) || roots.has(id);
-    const preview = new Set(A.edit && A.hover ? shortestPath(p, A.hover) || [] : []);
+    const preview = new Set(editing() && A.hover ? shortestPath(p, A.hover) || [] : []);
     const hits = new Set(A.results);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
@@ -319,20 +420,37 @@
     const pad = 300 / s, vx0 = cx - w / 2 / s - pad, vx1 = cx + w / 2 / s + pad, vy0 = cy - h / 2 / s - pad, vy1 = cy + h / 2 / s + pad;
     const onScreen = (n) => n.x > vx0 && n.x < vx1 && n.y > vy0 && n.y < vy1;
 
-    // Hintergrund der Unterbäume + Name
+    // Bereiche: Rahmen (gleich groß, nicht überlappend), Hintergrundbild darin, Kopfleiste mit Name + Punkten
+    const pts = pointsByTree(p);
     for (const t of A.trees) {
+      const [x0, y0, x1, y1] = t.frame || [t.cx - t.w / 2, t.cy - t.h / 2, t.cx + t.w / 2, t.cy + t.h / 2];
+      const fw = x1 - x0, fh = y1 - y0, r = 140;
+      ctx.save();
+      ctx.beginPath(); ctx.roundRect(x0, y0, fw, fh, r);
+      ctx.fillStyle = t.id === 'main' ? 'rgba(20,24,32,0.55)' : 'rgba(14,17,23,0.82)'; ctx.fill();
+      ctx.clip();
       if (t.bg) {
-        const im = img(t.bg), size = Math.max(t.w, t.h) + 1100;
-        if (im) { ctx.globalAlpha = 0.55; ctx.drawImage(im, t.cx - size / 2, t.cy - size / 2, size, size); ctx.globalAlpha = 1; }
+        const im = img(t.bg), size = Math.max(fw, fh) * 1.05;
+        if (im) { ctx.globalAlpha = 0.5; ctx.drawImage(im, t.cx - size / 2, t.cy - size / 2, size, size); ctx.globalAlpha = 1; }
       }
-      if (t.id !== 'main') {   // dünner Rahmen als Abgrenzung (Platz oben für den Namen)
-        const pd = 300, top = 330;
-        ctx.beginPath(); ctx.roundRect(t.cx - t.w / 2 - pd, t.cy - t.h / 2 - pd - top, t.w + 2 * pd, t.h + 2 * pd + top, 260);
-        ctx.lineWidth = Math.max(1 / s, 8); ctx.strokeStyle = 'rgba(233,194,122,0.28)'; ctx.stroke();
-      }
-      ctx.fillStyle = 'rgba(233,194,122,0.85)'; ctx.font = `650 ${Math.max(14 / s, 90)}px Segoe UI, sans-serif`;
-      ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-      ctx.fillText(treeLabel(t.id), t.cx, t.cy - t.h / 2 - 160);
+      // Kopfleiste
+      const g = ctx.createLinearGradient(0, y0, 0, y0 + TOP);
+      g.addColorStop(0, 'rgba(233,194,122,0.16)'); g.addColorStop(1, 'rgba(233,194,122,0.02)');
+      ctx.fillStyle = g; ctx.fillRect(x0, y0, fw, TOP);
+      ctx.restore();
+      ctx.beginPath(); ctx.moveTo(x0 + r * 0.6, y0 + TOP); ctx.lineTo(x1 - r * 0.6, y0 + TOP);
+      ctx.lineWidth = Math.max(1 / s, 6); ctx.strokeStyle = 'rgba(233,194,122,0.22)'; ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x0, y0, fw, fh, r);
+      ctx.lineWidth = Math.max(1.2 / s, 10); ctx.strokeStyle = pts[t.id] ? 'rgba(233,194,122,0.55)' : 'rgba(233,194,122,0.25)'; ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x0 + 28, y0 + 28, fw - 56, fh - 56, r - 24);
+      ctx.lineWidth = Math.max(0.6 / s, 4); ctx.strokeStyle = 'rgba(233,194,122,0.10)'; ctx.stroke();
+      const fs = Math.max(14 / s, 120);
+      ctx.font = `650 ${fs}px Segoe UI, sans-serif`; ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(240,206,140,0.95)'; ctx.textAlign = 'left';
+      ctx.fillText(treeLabel(t.id), x0 + 120, y0 + TOP / 2 + 8);
+      ctx.textAlign = 'right'; ctx.fillStyle = pts[t.id] ? 'rgba(240,206,140,0.95)' : 'rgba(200,190,170,0.45)';
+      ctx.font = `600 ${fs * 0.8}px Segoe UI, sans-serif`;
+      ctx.fillText(`${pts[t.id] || 0} / ${t.max} ${L('Punkte', 'pts')}`, x1 - 120, y0 + TOP / 2 + 8);
     }
     // Mastery-Verzierungen
     for (const n of A.nodes.values()) {
@@ -426,7 +544,7 @@
       ${n.s.length ? `<div class="tt-stats">${n.s.map((x) => esc(x).replace(/\n/g, '<br>')).join('<br>')}</div>` : ''}
       ${n.o ? `<div class="tt-opts">${n.o.map((t, i) => `<div class="${p.opts?.[n.id] === i ? 'on' : ''}"><b>${i + 1}</b> ${esc(t)}</div>`).join('')}</div>` : ''}
       ${n.f ? `<div class="tt-flavour">${esc(n.f)}</div>` : ''}
-      <div class="tt-hint">${!A.edit ? L('Zum Ändern oben auf „Bearbeiten“ klicken', 'Click “Edit” above to make changes') : alloc && n.o ? L('Klick: Option wählen oder entfernen', 'Click: choose option or remove') : alloc ? L('Klick: entfernen', 'Click: remove') : path ? L(`Klick: skillen (+${path.length} ${path.length === 1 ? 'Punkt' : 'Punkte'})`, `Click: allocate (+${path.length} ${path.length === 1 ? 'point' : 'points'})`) : L('Nicht erreichbar', 'Not reachable')}</div>`;
+      <div class="tt-hint">${!editing() ? L('Zum Ändern oben auf „Bearbeiten“ klicken', 'Click “Edit” above to make changes') : alloc && n.o ? L('Klick: Option wählen oder entfernen', 'Click: choose option or remove') : alloc ? L('Klick: entfernen', 'Click: remove') : path ? L(`Klick: skillen (+${path.length} ${path.length === 1 ? 'Punkt' : 'Punkte'})`, `Click: allocate (+${path.length} ${path.length === 1 ? 'point' : 'points'})`) : L('Nicht erreichbar', 'Not reachable')}</div>`;
     el.hidden = false;
     const wrap = $a('#at-wrap').getBoundingClientRect();
     el.style.left = Math.min(mx + 18, wrap.width - el.offsetWidth - 8) + 'px';
@@ -435,7 +553,7 @@
 
   function toggle(n) {
     const p = plan();
-    if (!A.edit) { toast(L('Nur ansehen – zum Ändern oben auf „Bearbeiten“ klicken.', 'View only – click “Edit” above to make changes.')); return; }
+    if (!editing()) { toast(L('Nur ansehen – zum Ändern oben auf „Bearbeiten“ klicken.', 'View only – click “Edit” above to make changes.')); return; }
     if (p.nodes.includes(n.id)) {
       if (n.o) { tip(null); openChoice(n, false); return; }
       p.nodes = p.nodes.filter((id) => id !== n.id); prune(p);
@@ -444,7 +562,7 @@
       if (!path) { toast(L('Dieser Knoten ist nicht erreichbar.', 'This node can’t be reached.')); return; }
       p.nodes.push(...path);
     }
-    p.updated = now(); persist(); refresh();
+    save(p); refresh();
     if (n.o && p.nodes.includes(n.id)) { tip(null); openChoice(n, true); }
   }
 
@@ -483,26 +601,32 @@
   }
 
   /* ---------------------------------------------------------- Teilen */
-  const code = (p) => 'POE2A1:' + btoa(unescape(encodeURIComponent(JSON.stringify({ n: p.name, p: p.nodes.map(Number), o: p.opts || {}, m: p.masters || {}, a: activeMaster(p) || undefined })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  function parseCode(c) {
-    const j = JSON.parse(decodeURIComponent(escape(atob(c.trim().replace(/^POE2A1:/, '').replace(/-/g, '+').replace(/_/g, '/')))));
+  const code = (p) => 'POE2A1:' + btoa(unescape(encodeURIComponent(JSON.stringify({ n: p.name, v: planLine(p), p: p.nodes.map(Number), o: p.opts || {}, m: p.masters || {}, a: activeMaster(p) || undefined })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const readCode = (c) => JSON.parse(decodeURIComponent(escape(atob(c.trim().replace(/^POE2A1:/, '').replace(/-/g, '+').replace(/_/g, '/')))));
+  /** Code gegen die Daten der gerade aktiven Linie prüfen (vorher ensureLine(j.v || LEGACY)) */
+  function parseCode(j) {
     const nodes = (j.p || []).map(String).filter((id) => A.nodes.has(id));
     const opts = Object.fromEntries(Object.entries(j.o || {}).filter(([id, i]) => nodes.includes(id) && Number.isInteger(i) && A.nodes.get(id).o?.[i]));
     const masters = Object.fromEntries(Object.entries(j.m || {}).map(([m, l]) => [m, (Array.isArray(l) ? l : []).filter((x) => A.masters.some((y) => y.master === m && y.name === x)).slice(0, MASTER_PICKS)]).filter(([, l]) => l.length));
-    const out = { id: uid(), name: j.n || L('Importierter Atlas', 'Imported atlas'), nodes, opts, masters, updated: now() };
+    const out = { id: uid(), name: j.n || L('Importierter Atlas', 'Imported atlas'), tv: A.line, nodes, opts, masters, updated: now() };
     if (masters[j.a]) out.master = j.a;
     return out;
   }
 
   /* ---------------------------------------------------------- Einbinden */
   async function mount(el, opts = {}) {
+    const vk = opts.embed ? A.planId : 'sb';   // Betrachter und eingebetteter Plan haben eigene Ansichten
+    if (A.viewOf !== vk) { A.view = null; A.viewOf = vk; }
     A.embed = !!opts.embed; A.entry = opts.entry || null;
     shell(el);
     canvas = $a('#at-canvas'); ctx = canvas.getContext('2d');
     const msg = $a('#at-msg');
-    if (!A.data) {
-      msg.innerHTML = `<span class="spinner"></span>${L('Lade den Atlas-Baum …', 'Loading the atlas tree …')}`;
-      await load();
+    if (A.versions == null) { await loadVersions(); if (!canvas?.isConnected) return; }
+    const want = planLine(plan());   // Linie des Plans (Builds behalten den Atlas ihrer Liga)
+    if (!A.data || A.line !== want) {
+      if (!A.lines[want]) msg.innerHTML = `<span class="spinner"></span>${L(`Lade den Atlas-Baum ${want || ''} …`, `Loading the atlas tree ${want || ''} …`)}`;
+      if (A.line !== want) A.view = null;
+      await ensureLine(want);
       if (!canvas?.isConnected) return;   // inzwischen woanders hin gewechselt
     }
     if (A.error) { msg.innerHTML = `<b>${L('Atlas-Baum konnte nicht geladen werden', 'Could not load the atlas tree')}</b><br>${esc(A.error)}`; return; }
@@ -526,11 +650,25 @@
     setEdit: (on) => { A.edit = !!on; },
     update: () => { if (A.data && !A.error && canvas) refresh(); },
     unmount,
-    toCode: (p) => ({ n: p.name, p: p.nodes.map(Number), o: p.opts || {}, m: p.masters || {}, a: activeMaster(p) || undefined }),
-    // aus einem Plan-Code: Knoten werden beim Laden des Atlas gegen die Daten geprüft (prepare)
-    fromCode: (j) => ({ id: uid(), name: String(j.n || L('Atlas', 'Atlas')), nodes: (Array.isArray(j.p) ? j.p : []).map(String),
+    toCode: (p) => ({ n: p.name, v: planLine(p), p: p.nodes.map(Number), o: p.opts || {}, m: p.masters || {}, a: activeMaster(p) || undefined }),
+    // aus einem Plan-Code: Knoten werden beim Laden des Atlas gegen die Daten seiner Linie geprüft (alte Codes ohne v = vor 1.0)
+    lineFor,
+    fromCode: (j) => ({ id: uid(), name: String(j.n || L('Atlas', 'Atlas')), tv: typeof j.v === 'string' && /^\d+\.\d+$/.test(j.v) ? j.v : LEGACY, nodes: (Array.isArray(j.p) ? j.p : []).map(String),
       opts: j.o && typeof j.o === 'object' ? j.o : {}, masters: j.m && typeof j.m === 'object' ? j.m : {}, ...(typeof j.a === 'string' ? { master: j.a } : {}), updated: now() }),
   };
+
+  /** Betrachter: Atlas-Version wechseln – der Stand jeder Version bleibt erhalten */
+  document.addEventListener('change', async (ev) => {
+    if (ev.target.dataset?.change !== 'atlas-line') return;
+    const s = sandbox(), from = planLine(s), to = ev.target.value;
+    s.keep ||= {};
+    s.keep[from] = { nodes: s.nodes, opts: s.opts, masters: s.masters, ...(s.master ? { master: s.master } : {}) };
+    const k = s.keep[to] || {};
+    delete s.keep[to];
+    Object.assign(s, { tv: to, nodes: k.nodes || [], opts: k.opts || {}, masters: k.masters || {} });
+    if (k.master) s.master = k.master; else delete s.master;
+    save(s); await relineRefresh();
+  });
 
   Object.assign(ACTIONS, {
     'atlas-zoom': (a) => zoomAt(parseFloat(a.dataset.z)),
@@ -543,9 +681,8 @@
       askConfirm({ title: L('Atlas-Baum zurücksetzen?', 'Reset atlas tree?'), ok: L('Zurücksetzen', 'Reset'),
         text: p.nodes.length ? L(`Alle ${p.nodes.length} geskillten Knoten, gewählten Optionen und Meister von „${p.name}“ werden entfernt.`, `All ${p.nodes.length} allocated nodes, chosen options and masters of “${p.name}” will be removed.`)
           : L(`Die gewählten Atlas-Meister von „${p.name}“ werden entfernt.`, `The chosen atlas masters of “${p.name}” will be removed.`) },
-      () => undoable(L('Atlas-Plan zurückgesetzt', 'Atlas plan reset'), () => { const q = plan(); q.nodes = []; q.opts = {}; q.masters = {}; delete q.master; }));
+      () => change(L('Atlas-Baum zurückgesetzt', 'Atlas tree reset'), (q) => { q.nodes = []; q.opts = {}; q.masters = {}; delete q.master; }));
     },
-    'atlas-new': () => { const p = { id: uid(), name: L(`Atlas ${D.atlas.length + 1}`, `Atlas ${D.atlas.length + 1}`), nodes: [], updated: now() }; D.atlas.push(p); A.planId = p.id; A.edit = true; persist(); refresh(); },
     'atlas-rename': () => {
       const p = plan();
       const m = openModal(`${modalHead(L('Plan umbenennen', 'Rename plan'))}
@@ -555,21 +692,21 @@
       const save = () => { p.name = $('#ap-name', m).value.trim() || p.name; closeModal(); persist(); bar(); };
       $('#ap-save', m).onclick = save; $('#ap-name', m).select();
     },
-    'atlas-delete': () => { const p = plan(); undoable(L(`„${p.name}“ gelöscht`, `“${p.name}” deleted`), () => { D.atlas = D.atlas.filter((t) => t.id !== p.id); A.planId = null; }); },
     'atlas-share': () => { const c = code(plan()); navigator.clipboard.writeText(c).then(() => toast(L('Atlas-Code kopiert – schick ihn deinen Freunden.', 'Atlas code copied – send it to your friends.')), () => toast(c)); },
     'atlas-import': () => {
       const m = openModal(`${modalHead(L('Atlas-Code einfügen', 'Paste atlas code'))}
         <div class="modal-body"><label class="field"><span>Code</span><textarea id="ap-code" placeholder="POE2A1:…" spellcheck="false"></textarea></label></div>
         <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
         <button class="btn btn-primary" id="ap-ok">${L('Importieren', 'Import')}</button></div>`, { small: true });
-      $('#ap-ok', m).onclick = () => {
-        try {
-          const p = parseCode($('#ap-code', m).value); prune(p);
-          if (A.embed) { const cur = plan(); Object.assign(cur, { nodes: p.nodes, opts: p.opts, masters: p.masters, master: p.master, updated: now() }); if (!cur.master) delete cur.master; }   // im Build: verknüpften Plan ersetzen
-          else { D.atlas.push(p); A.planId = p.id; }
-          persist(); closeModal(); refresh(); toast(L(`„${p.name}“ importiert`, `“${p.name}” imported`));
-        }
-        catch { toast(L('Das ist kein gültiger Atlas-Code.', 'That is not a valid atlas code.')); }
+      $('#ap-ok', m).onclick = async () => {
+        let j;
+        try { j = readCode($('#ap-code', m).value); } catch { toast(L('Das ist kein gültiger Atlas-Code.', 'That is not a valid atlas code.')); return; }
+        const line = typeof j.v === 'string' && /^\d+\.\d+$/.test(j.v) ? j.v : LEGACY;   // alte Codes ohne Version = vor 1.0
+        if (!(await ensureLine(line))) { toast(A.error); return; }
+        const p = parseCode(j); prune(p);
+        const cur = plan();   // im Build/Eintrag: verknüpften Plan ersetzen, sonst den Betrachter
+        Object.assign(cur, { tv: line, nodes: p.nodes, opts: p.opts, masters: p.masters, master: p.master }); if (!cur.master) delete cur.master;
+        save(cur); closeModal(); A.view = null; refresh(); toast(L(`„${p.name}“ importiert`, `“${p.name}” imported`));
       };
       $('#ap-code', m).focus();
     },
@@ -577,12 +714,12 @@
     'atlas-fill': () => {
       const p = plan(), add = allNodes().filter((id) => !p.nodes.includes(id));
       if (!add.length) return;
-      undoable(L(`${add.length} Knoten geskillt`, `${add.length} nodes allocated`), () => { const q = plan(); q.nodes = [...q.nodes, ...add.filter((id) => !q.nodes.includes(id))]; });
+      change(L(`${add.length} Knoten geskillt`, `${add.length} nodes allocated`), (q) => { q.nodes = [...q.nodes, ...add.filter((id) => !q.nodes.includes(id))]; });
     },
     'atlas-nextopt': () => nextOpt(),
     'atlas-mtab': (a) => { A.masterTab = +a.dataset.i; rerenderMasters(); },
     'atlas-mpick': (a) => {
-      if (!A.edit) { toast(L('Nur ansehen – zum Ändern im Atlas-Baum auf „Bearbeiten“ klicken.', 'View only – click “Edit” in the atlas tree to make changes.')); return; }
+      if (!editing()) { toast(L('Nur ansehen – zum Ändern im Atlas-Baum auf „Bearbeiten“ klicken.', 'View only – click “Edit” in the atlas tree to make changes.')); return; }
       const p = plan(), name = A.masterNames[A.masterTab] || A.masterNames[0];
       const l = (p.masters[name] ||= []), x = a.dataset.name;
       if (l.includes(x)) l.splice(l.indexOf(x), 1);
@@ -590,16 +727,29 @@
       else l.push(x);
       if (!l.length) delete p.masters[name];
       if (l.length) p.master = name; else if (p.master === name) delete p.master;   // wer gerade gewählt wird, ist aktiv
-      p.updated = now(); persist(); rerenderMasters(); bar(); side();
+      save(p); rerenderMasters(); bar(); side();
     },
     'atlas-edit': () => { A.edit = !A.edit; A.hover = null; refresh(); },
     'atlas-mactive': (a) => {
-      if (!A.edit) return; const p = plan(); p.master = a.dataset.name; p.updated = now(); persist(); rerenderMasters(); bar(); side(); },
-    'atlas-refresh': async () => { toast(L('Lade Atlas-Baum neu …', 'Reloading atlas tree …')); await load(true); if (A.error) toast(A.error); else refresh(); },
-  });
-
-  document.addEventListener('change', (ev) => {
-    if (ev.target.dataset?.change !== 'atlas-plan') return;
-    A.planId = ev.target.value; A.edit = false; refresh();
+      if (!editing()) return; const p = plan(); p.master = a.dataset.name; save(p); rerenderMasters(); bar(); side(); },
+    'atlas-refresh': async () => {
+      toast(L('Lade Atlas-Baum neu …', 'Reloading atlas tree …'));
+      try { await fetchLine(A.line, true); useLine(A.line); refresh(); } catch (err) { toast(err.message); }
+    },
+    'atlas-convert': () => {
+      const p = plan(), from = planLine(p);
+      askConfirm({ title: L(`Auf den Atlas ${A.current} umstellen?`, `Switch to the ${A.current} atlas?`), ok: L('Umstellen', 'Switch'),
+        text: L(`Der Plan nutzt den Atlas ${from}. Im aktuellen Atlas gibt es viele Knoten nicht mehr – die fehlenden fallen weg. Rückgängig ist möglich.`,
+          `This plan uses the ${from} atlas. Many nodes no longer exist in the current atlas – missing ones are removed. You can undo this.`) },
+      async () => {
+        if (!(await ensureLine(A.current))) { toast(A.error); return; }
+        A.view = null;
+        change(L(`Auf den Atlas ${A.current} umgestellt`, `Switched to the ${A.current} atlas`), (q) => {
+          q.tv = A.current; q.nodes = q.nodes.filter((id) => A.nodes.has(id)); prune(q);
+          for (const id of Object.keys(q.opts || {})) if (!q.nodes.includes(id)) delete q.opts[id];
+        });
+        runSearch();
+      });
+    },
   });
 })();
