@@ -120,6 +120,13 @@ def leagues(old=False):
             for l in data.get("oldEconomyLeagues" if old else "economyLeagues", []) if not l.get("isPrivate")]
 
 
+def _image(path):
+    """poe.ninja liefert seit 1.0 volle Adressen (assets.poe.ninja), vorher Pfade auf web.poecdn.com."""
+    if not path:
+        return None
+    return path if path.startswith("http") else IMAGE_BASE + path
+
+
 def prices(league: str, kind: str):
     if kind not in {t["type"] for t in types()}:
         raise ValueError("Unbekannte Kategorie")
@@ -134,7 +141,7 @@ def prices(league: str, kind: str):
         items.append({
             "id": line["id"],
             "name": info.get("name", line["id"]),
-            "image": IMAGE_BASE + info["image"] if info.get("image") else None,
+            "image": _image(info.get("image")),
             "value": line.get("primaryValue"),          # in Divine Orbs
             "volume": line.get("volumePrimaryValue"),
             "change": spark.get("totalChange"),

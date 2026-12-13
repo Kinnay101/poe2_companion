@@ -52,7 +52,7 @@ async function prices(league: string, type: string) {
   for (const i of data.core?.items || []) meta[i.id] = i;
   const items = (data.lines || []).map((line: any) => {
     const info = meta[line.id] || {}, spark = line.sparkline || {};
-    return { id: line.id, name: info.name || line.id, image: info.image ? IMAGE_BASE + info.image : null, value: line.primaryValue,
+    return { id: line.id, name: info.name || line.id, image: info.image ? (info.image.startsWith('http') ? info.image : IMAGE_BASE + info.image) : null, value: line.primaryValue,
       volume: line.volumePrimaryValue, change: spark.totalChange, spark: spark.data || [] };
   });
   const core = data.core || {};

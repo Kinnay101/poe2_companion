@@ -20,12 +20,12 @@ from pathlib import Path
 BASE_URL = "https://repoe-fork.github.io/poe2/"
 HEADERS = {"User-Agent": "PoE2-Companion/1.0 (private tool)"}
 TTL = 24 * 3600
-VERSION = 5   # erhöhen, wenn sich items.json ändert
+VERSION = 6   # erhöhen, wenn sich items.json ändert
 ART_PATH = re.compile(r"^Art/2D(Items|Art/SkillIcons)/[A-Za-z0-9_/\-]+$")
 
 # Item-Klassen, die man ausrüsten kann (inkl. Fläschchen/Talismane) – Rest (Währung, Quest, Heist …) bleibt draußen
 EQUIP = {
-    "Body Armour", "Helmet", "Gloves", "Boots", "Shield", "Buckler", "Focus", "Quiver", "Ring", "Amulet", "Belt",
+    "Body Armour", "Helmet", "Gloves", "Boots", "Shield", "CrestShield", "Targe", "TowerShield", "Buckler", "Focus", "Quiver", "Ring", "Amulet", "Belt",
     "One Hand Mace", "Two Hand Mace", "Warstaff", "Spear", "Bow", "Crossbow", "Talisman", "One Hand Sword",
     "Two Hand Sword", "One Hand Axe", "Two Hand Axe", "Flail", "Dagger", "Claw", "Staff", "Wand", "Sceptre",
     "LifeFlask", "ManaFlask", "UtilityFlask", "Jewel", "TrapTool",

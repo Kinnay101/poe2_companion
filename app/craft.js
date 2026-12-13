@@ -27,6 +27,15 @@
     return c === 'jewellery' ? 'Collarbone' : c === 'jewel' ? 'Cranium' : null;
   };
   const lordsHere = () => (['Jawbone', 'Collarbone'].includes(boneKind()) ? Object.keys(LORDS).filter((l) => C.tiers.some((t) => t.pool === 'desecrated' && t.tags.includes(l))) : []);
+  // Bloodvials (1.0, Liga Conquerors of Wraeclast): ersetzen einen Suffix nach Wahl durch einen Bloodmark-Mod („of Blood“)
+  // Eldra = Rüstung/Gürtel, Komaki = Waffe/Köcher, Rithva = Ring/Amulett (Sevira = Amulett/Gürtel, gleicher Pool)
+  const bloodVial = () => {
+    const c = findCat(C.page)?.id;
+    if (['body', 'boots', 'gloves', 'helmet'].includes(c) || C.page === 'Belts') return 'Bloodvial of Eldra';
+    if (c === 'one' || c === 'two' || C.page === 'Quivers') return 'Bloodvial of Komaki';
+    return ['Amulets', 'Rings'].includes(C.page) ? 'Bloodvial of Rithva' : null;
+  };
+  const isBlood = (i) => T(i).pool === 'bloodmark';
   const sideTag = (t) => (t.gen === 1 ? 'P' : t.gen === 2 ? 'S' : t.gen === 6 ? 'V+' : 'V');
   // Orb of Sacrifice (Atziri): verbessert die Vaal-Verzauberung eines seltenen, corrupted Items und entfernt einen zufälligen Mod – je Item-Art eine Sorte
   const SACRIFICE = { Jawbone: "Yaomac's Orb of Sacrifice", Rib: "Kopec's Orb of Sacrifice", Collarbone: "Kamasa's Orb of Sacrifice", Cranium: "Yugul's Orb of Sacrifice" };
@@ -53,7 +62,9 @@
     { id: 'gloves', de: 'Handschuhe', en: 'Gloves', classes: byAttr('Gloves', 'Gloves', 'Handschuhe', 'Gloves') },
     { id: 'helmet', de: 'Helm', en: 'Helmet', classes: byAttr('Helmet', 'Helmets', 'Helm', 'Helmet') },
     { id: 'offhand', de: 'Nebenhand', en: 'Offhand', classes: [
-      ...['str', 'str_dex', 'str_int'].map((a) => ({ page: `Shields_${a}`, de: `Schild (${attrLabel(a)})`, en: `Shield (${attrLabel(a)})`, match: (b) => b[1] === 'Shield' && b[5] === a })),
+      // seit 1.0 eigene Klassen: Tower Shield (STR), Targe (STR/DEX), Crest Shield (STR/INT) – vorher „Shield“ + Attribut
+      one('Tower_Shields', 'TowerShield', 'Turmschilde', 'Tower Shields'), one('Targes', 'Targe', 'Tartschen', 'Targes'),
+      one('Crest_Shields', 'CrestShield', 'Wappenschilde', 'Crest Shields'),
       one('Bucklers', 'Buckler', 'Buckler', 'Buckler'), one('Foci', 'Focus', 'Fokus', 'Focus'), one('Quivers', 'Quiver', 'Köcher', 'Quiver')] },
     { id: 'one', de: 'Einhandwaffe', en: 'One-Handed Weapon', classes: [
       one('Claws', 'Claw', 'Klauen', 'Claws'), one('Daggers', 'Dagger', 'Dolche', 'Daggers'), one('Wands', 'Wand', 'Zauberstäbe', 'Wands'),
@@ -79,8 +90,13 @@
   const PROPS = { armour: ['Rüstung', 'Armour'], evasion: ['Ausweichen', 'Evasion'], energy_shield: ['Energieschild', 'Energy Shield'], ward: ['Runenschutz', 'Runic Ward'], block: ['Block', 'Block'] };
 
   /* ---------------------------------------------------------- Laden */
+  // Seiten, die poe2db umbenannt hat (1.0: Schilde je Klasse statt je Attribut) – alte Stände/Abläufe umschreiben
+  const OLD_PAGES = { Shields_str: 'Tower_Shields', Shields_str_dex: 'Targes', Shields_str_int: 'Crest_Shields' };
+  const newPage = (p) => OLD_PAGES[p] || p;
   function restore() {
     try { Object.assign(C, JSON.parse(localStorage.getItem(STORE) || '{}')); } catch { /* egal */ }
+    C.page = newPage(C.page);
+    if (C.page && !findClass(C.page)) { C.page = null; C.cat = null; C.base = null; }
   }
   function save() {
     localStorage.setItem(STORE, JSON.stringify({ page: C.page, cat: C.cat, base: C.base, mode: C.mode, flowId: C.flowId, ilvl: C.ilvl, rarity: C.rarity, mods: C.mods, des: C.des, frac: C.frac, catal: C.catal, corrupt: C.corrupt, targets: C.targets, sim: C.sim, rune: C.rune }));
@@ -334,7 +350,7 @@
       }
     }
     // Desecrate (Knochen, Altered Collarbone, Putrefaction) und Vaal Orb: Verteilung per Stichprobe aus dem Simulator
-    sampled(/^(des|vaal|annl)/);
+    sampled(/^(des|vaal|annl|blood)/);
     // Annulment: „Gewinn“ heißt hier, einen unerwünschten Mod loszuwerden
     for (const a of list) if (/Annulment/.test(a.name) && !/Essence|Light/.test(a.name)) {
       const base = [{ p: 1, mods }];
@@ -363,6 +379,9 @@
     }
     const des = gs.filter((g) => g.pool === 'desecrated'), cor = gs.filter((g) => g.gen > 2);
     if (des.length > 1) issues.push(L('Nur ein Desecrated-Mod pro Item möglich', 'Only one desecrated mod per item'));
+    const bl = gs.filter((g) => g.pool === 'bloodmark');
+    if (bl.length > 1) issues.push(L('Nur ein Bloodmark pro Item möglich', 'Only one bloodmark per item'));
+    if (bl.length && !bloodVial()) issues.push(L('Für diese Item-Klasse gibt es keine Bloodvial', 'No bloodvial for this item class'));
     if (cor.length > 1) issues.push(L('Nur eine Vaal-Verzauberung pro Item möglich', 'Only one Vaal enchantment per item'));
     if (need[0] > C.cap) issues.push(L(`${need[0]} Präfixe gewünscht – höchstens ${C.cap} möglich`, `${need[0]} prefixes wanted – at most ${C.cap} possible`));
     if (need[1] > C.cap) issues.push(L(`${need[1]} Suffixe gewünscht – höchstens ${C.cap} möglich`, `${need[1]} suffixes wanted – at most ${C.cap} possible`));
@@ -370,7 +389,7 @@
       if ((gs[a].gen > 2) === (gs[b].gen > 2) && gs[a].fam.some((f) => gs[b].fam.includes(f))) issues.push(L(`„${short(gs[a].label)}“ und „${short(gs[b].label)}“ schließen sich aus`, `“${short(gs[a].label)}” and “${short(gs[b].label)}” exclude each other`));
     // Chance, dass ein zufälliger Mod (Exalted, volles Item-Level) ein bestimmtes Ziel trifft
     const per = gs.map((g) => {
-      if (g.pool === 'desecrated' || g.pool === 'corrupted') return { g, p: null };
+      if (g.pool === 'desecrated' || g.pool === 'corrupted' || g.pool === 'bloodmark') return { g, p: null };
       const { list, total } = pool([], 'rare', { side: g.gen });
       const w = list.filter((t) => t.group === g && t.tier <= C.targets[g.key]).reduce((s, t) => s + t.w, 0);
       return { g, p: total ? w / total : 0 };
@@ -510,6 +529,7 @@
       }
       if (g.pool === 'corruption_upgrade') return `<span class="cr-tag vaal" title="${L(`Nur per ${SACRIFICE[boneKind()] || 'Orb of Sacrifice'}: verbessert die Vaal-Verzauberung auf einem corrupted Item`, `Only via ${SACRIFICE[boneKind()] || 'Orb of Sacrifice'}: upgrades the Vaal enchantment on a corrupted item`)}">Sacrifice</span>`;
       if (g.pool === 'breach_otherworldly') return `<span class="cr-tag des" title="${L('Nur per Altered Collarbone – beim Aufdecken als Option möglich', 'Only via Altered Collarbone – can be offered when revealing')}">Otherworldly</span>`;
+      if (g.pool === 'bloodmark') return `<span class="cr-tag blood" title="${L(`Nur per ${bloodVial() || 'Bloodvial'}: ersetzt einen Suffix deiner Wahl durch einen zufälligen Bloodmark-Mod (Annahme: alle gleich wahrscheinlich, einer pro Item)`, `Only via ${bloodVial() || 'Bloodvial'}: replaces a suffix of your choice with a random bloodmark mod (assumption: all equally likely, one per item)`)}">Bloodmark</span>`;
       if (g.pool === 'corrupted') return `<span class="cr-tag vaal" title="${L('Nur per Vaal Orb: 1 von 4 Ausgängen ist eine Verzauberung', 'Only via Vaal Orb: 1 of 4 outcomes is an enchantment')}">Vaal</span>`;
       return '';
     };
@@ -583,7 +603,7 @@
     if (!f) return `<section class="cr-card"><h3>${L('Ziel', 'Target')}</h3><p class="muted small">${L('Noch kein Ziel. Klappe links einen Mod auf und klicke bei der gewünschten Mindest-Stufe auf ◎.', 'No target yet. Expand a mod on the left and click ◎ at the minimum tier you want.')}</p></section>`;
     return `<section class="cr-card"><h3>${L('Ziel', 'Target')} <button class="btn btn-xs btn-ghost" data-action="craft-cleartargets">${L('leeren', 'clear')}</button></h3>
       <ul class="cr-list">${f.per.map(({ g, p }) => `<li><span class="cr-side-tag">${sideTag(g)}</span><span>${esc(g.label)} <small>T${C.targets[g.key]}+</small></span>
-        ${p == null ? `<span class="cr-p">${g.pool === 'corrupted' ? 'Vaal' : 'Desecrate'}</span>` : `<span class="cr-p" title="${L('Chance pro zufälligem Mod (Exalted Orb auf leerem Platz derselben Seite)', 'Chance per random mod (Exalted Orb on a free slot of the same side)')}">${pct(p)}</span>`}
+        ${p == null ? `<span class="cr-p">${g.pool === 'corrupted' ? 'Vaal' : g.pool === 'bloodmark' ? 'Bloodvial' : 'Desecrate'}</span>` : `<span class="cr-p" title="${L('Chance pro zufälligem Mod (Exalted Orb auf leerem Platz derselben Seite)', 'Chance per random mod (Exalted Orb on a free slot of the same side)')}">${pct(p)}</span>`}
         <button class="icon-btn" data-action="craft-target" data-key="${esc(g.key)}" data-tier="0" title="${L('Ziel entfernen', 'Remove target')}">${icon('x')}</button></li>`).join('')}</ul>
       <div class="cr-verdict ${f.ok ? 'ok' : 'no'}">${f.ok ? `${icon('check')} ${L('Möglich', 'Possible')} – ${f.need[0]} ${L('Präfix(e)', 'prefix(es)')}, ${f.need[1]} ${L('Suffix(e)', 'suffix(es)')}` : `${icon('x')} ${L('So nicht möglich', 'Not possible like this')}`}</div>
       ${f.issues.map((i) => `<div class="cr-issue">${esc(i)}</div>`).join('')}
@@ -820,6 +840,22 @@
       def('annl', 'Orb of Annulment + Omen of Light', ['Orb of Annulment', 'Omen of Light'],
         (s) => (s.d != null && s.r !== 'normal' ? { r: s.r, mods: s.mods.filter((i) => i !== s.d) } : null), L('entfernt nur den Desecrated-Mod', 'removes only the desecrated mod'));
     }
+    // Bloodvial: ersetzt einen Suffix nach Wahl (hier: einen unerwünschten, nie fractured) durch einen zufälligen Bloodmark-Mod.
+    // Annahmen: magisch oder selten, höchstens ein Bloodmark pro Item, Item wird nicht corrupted.
+    const blood = C.tiers.filter((t) => t.pool === 'bloodmark' && t.lvl <= C.ilvl), vial = bloodVial();
+    if (blood.length && vial) {
+      def('blood', vial, [vial], (s) => {
+        if (s.r === 'normal' || s.mods.some(isBlood)) return null;
+        const good = (i) => C.targets[T(i).key] && T(i).tier <= C.targets[T(i).key];
+        const bad = s.mods.filter((i) => isEx(i) && T(i).gen === 2 && i !== s.f && !good(i));
+        if (!bad.length) return null;
+        const x = bad[Math.floor(Math.random() * bad.length)], rest = s.mods.filter((i) => i !== x);
+        const fams = new Set(rest.flatMap((i) => T(i).fam).filter(Boolean));
+        const cand = blood.filter((t) => !t.fam.some((f) => f && fams.has(f)));
+        if (!cand.length) return null;
+        return { r: s.r, mods: [...rest, roll(cand, cand.reduce((a, t) => a + t.w, 0)).i] };
+      }, L('ersetzt einen unerwünschten Suffix durch einen zufälligen Bloodmark-Mod', 'replaces an unwanted suffix with a random bloodmark mod'));
+    }
     // Vaal Orb: 4 gleich wahrscheinliche Ausgänge – nichts, bis zu 3 Mods neu würfeln, Verzauberung,
     // Sockel (Juwel: Mod hinzufügen oder entfernen). Danach corrupted.
     if (C.hasVaal) {
@@ -955,7 +991,7 @@
     const list = simActs(), groups = [
       [L('Normal → Magisch', 'Normal → Magic'), /^(tra)/], [L('Magisch', 'Magic'), /^(aug)/], [L('Magisch → Selten', 'Magic → Rare'), /^(reg|alc)/],
       [L('Selten: hinzufügen', 'Rare: add'), /^exa/], [L('Selten: umwürfeln / entfernen', 'Rare: reroll / remove'), /^(cha|ann)/], [L('Selten: Mod festmachen', 'Rare: lock a mod'), /^frac/], [L('Essenzen', 'Essences'), /^ess/],
-      [L('Desecrate (Knochen, dann aufdecken)', 'Desecrate (bones, then reveal)'), /^des/], [L('Corrupt (zuletzt!)', 'Corrupt (last!)'), /^(vaal|sac)/]];
+      [L('Desecrate (Knochen, dann aufdecken)', 'Desecrate (bones, then reveal)'), /^des/], [L('Bloodmark (Bloodvial)', 'Bloodmark (bloodvial)'), /^blood/], [L('Corrupt (zuletzt!)', 'Corrupt (last!)'), /^(vaal|sac)/]];
     return groups.map(([label, re]) => `<optgroup label="${esc(label)}">${list.filter((a) => re.test(a.id)).map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</optgroup>`).join('');
   };
   function routeSelect(i, which, val) {
@@ -1320,6 +1356,7 @@
     if (!Object.keys(C.targets).length) { toast(L('Erst Ziel-Mods im Rechner festlegen.', 'Set target mods in the calculator first.')); return; }
     const f = feasibility();
     if (f && !f.ok) { toast(L('So ist das Ziel nicht möglich – siehe Hinweise.', 'The target is not possible like this – see notes.')); return; }
+    if (Object.keys(C.targets).some((k) => C.groups.find((g) => g.key === k)?.pool === 'bloodmark')) { toast(L('Bloodmark-Ziele rechnen nur Rechner und Simulator, nicht der Planer.', 'Bloodmark targets are only handled by the calculator and simulator, not the planner.')); return; }
     if (Object.keys(C.targets).some((k) => C.groups.find((g) => g.key === k)?.gen === 6)) { toast(L('Verbesserte Verzauberungen (Orb of Sacrifice) rechnet nur der Rechner/Simulator, nicht der Planer.', 'Upgraded enchantments (Orb of Sacrifice) are only handled by the calculator/simulator, not the planner.')); return; }
     simActs();
     const M = planModel(), miss = new Set();
@@ -1528,6 +1565,7 @@
   }
   /** Prüft einen Ablauf (aus Datei/Code) und gibt eine bereinigte Kopie zurück – oder null */
   function cleanFlow(f) {
+    if (f && typeof f === 'object') f.page = newPage(f.page);
     if (!f || typeof f !== 'object' || !findClass(f.page)) return null;
     const steps = (Array.isArray(f.steps) ? f.steps : []).slice(0, 40).map((s) => ({
       act: String(s?.act || ''),
@@ -1548,6 +1586,8 @@
   }
   function applyFlow(f, id = null) {
     C.flowId = id;
+    f = { ...f, page: newPage(f.page) };
+    if (!findCat(f.page)) { toast(L('Diese Item-Klasse gibt es nicht mehr', 'This item class no longer exists')); return; }
     C.cat = findCat(f.page).id; C.base = f.base; C.choose = !f.base; C.ilvl = f.ilvl; C.mode = 'sim';
     C.targets = { ...f.targets }; C.rarity = f.item.r; C.simRes = null; C.open.clear(); C.rune = f.rune || ''; C.catal = f.catal || ''; C.plan = null;
     C.sim = { steps: JSON.parse(JSON.stringify(f.steps)), runs: f.runs, baseCost: f.baseCost, from: f.from };
@@ -1560,7 +1600,7 @@
   const parseFlowCode = (c) => cleanFlow(JSON.parse(decodeURIComponent(escape(atob(c.trim().replace(/^POE2S1:/, '').replace(/-/g, '+').replace(/_/g, '/'))))));
   const flowById = (id) => (D.crafts || []).find((f) => f.id === id);
   const flowInfo = (f) => {
-    const cl = findClass(f.page), b = f.base ? (ITEMDB?.bases || []).find((x) => x[0] === f.base) : null;
+    const cl = findClass(newPage(f.page)), b = f.base ? (ITEMDB?.bases || []).find((x) => x[0] === f.base) : null;
     return { cl, b, text: [f.base || (cl && L(cl.de, cl.en)), L(`${f.steps.length} Schritte`, `${f.steps.length} steps`), L(`${Object.keys(f.targets).length} Ziele`, `${Object.keys(f.targets).length} targets`)].filter(Boolean).join(' · ') };
   };
   function openFlows() {
@@ -1711,6 +1751,7 @@
       if (t.gen > 2) { C.mods = [...C.mods.filter(isEx), t.i]; C.corrupt = true; change(); return; }
       if (C.corrupt) { toast(L('Das Item ist corrupted – nimm erst den Haken weg.', 'The item is corrupted – untick it first.')); return; }
       if (t.pool === 'desecrated' && C.des != null) { toast(L('Nur ein Desecrated-Mod pro Item.', 'Only one desecrated mod per item.')); return; }
+      if (t.pool === 'bloodmark' && C.mods.some(isBlood)) { toast(L('Nur ein Bloodmark pro Item.', 'Only one bloodmark per item.')); return; }
       if (clash(C.mods, t)) { toast(L('Ein Mod dieser Gruppe ist schon auf dem Item.', 'A mod of this group is already on the item.')); return; }
       if (C.rarity === 'normal') C.rarity = 'magic';
       if (sides(C.mods)[t.gen - 1] >= MAX[C.rarity][t.gen - 1]) C.rarity = 'rare';

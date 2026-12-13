@@ -22,7 +22,7 @@ const artUrl = (art) => art ? itemArtUrl(art) : '';
 /* ------------------------------------------------------------ Slots */
 const SLOTS = {
   Weapon1: { de: 'Waffe', en: 'Weapon', area: 'wp', set: 1, cls: /Mace|Warstaff|Spear|Bow|Crossbow|Talisman|Sword|Axe|Flail|Dagger|Claw|Staff|Wand|Sceptre|TrapTool/ },
-  Offhand1: { de: 'Nebenhand', en: 'Off-hand', area: 'of', set: 1, cls: /Shield|Buckler|Focus|Quiver|One Hand|Dagger|Claw|Wand|Sceptre|Flail/ },
+  Offhand1: { de: 'Nebenhand', en: 'Off-hand', area: 'of', set: 1, cls: /Shield|Targe|Buckler|Focus|Quiver|One Hand|Dagger|Claw|Wand|Sceptre|Flail/ },
   Weapon2: { de: 'Waffe (Set 2)', en: 'Weapon (set 2)', area: 'wp', set: 2, cls: null },
   Offhand2: { de: 'Nebenhand (Set 2)', en: 'Off-hand (set 2)', area: 'of', set: 2, cls: null },
   Helm: { de: 'Helm', en: 'Helmet', area: 'hm', cls: /Helmet/ },
@@ -440,7 +440,7 @@ function openItemEditor(p, key) {
     const q = search.value.trim().toLowerCase();
     if (q.length < 2) { results.innerHTML = ''; return; }
     const hits = pool().filter((x) => x[0].toLowerCase().includes(q)).slice(0, 12);
-    results.innerHTML = hits.map((x, i) => `<button type="button" class="ie-hit ${x[5] === 'unique' ? 'r-unique' : ''}" data-i="${i}"><img src="${artUrl(x[2])}" alt="" loading="lazy" onerror="this.remove()"><span title="${esc(x[0])}">${esc(x[0])}</span><small>${esc(x[1])}</small></button>`).join('')
+    results.innerHTML = hits.map((x, i) => `<button type="button" class="ie-hit ${x[5] === 'unique' ? 'r-unique' : ''}" data-i="${i}"><img src="${artUrl(x[2])}" alt="" loading="lazy" onerror="this.remove()"><span title="${esc(x[0])}">${esc(x[0])}</span><small>${esc(x[1].replace(/([a-z])([A-Z])/g, '$1 $2'))}</small></button>`).join('')
       || `<p class="muted small">${L('Nichts gefunden – du kannst den Namen trotzdem so speichern.', 'Nothing found – you can still save the name as typed.')}</p>`;
     results.onclick = (ev) => {
       const b = ev.target.closest('.ie-hit'); if (!b) return;

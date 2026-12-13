@@ -17,7 +17,7 @@ from pathlib import Path
 URL = "https://poe2db.tw/us/{page}"
 HEADERS = {"User-Agent": "PoE2-Companion/1.0 (private tool)"}
 TTL = 24 * 3600
-VERSION = 6
+VERSION = 7
 # Mod-Pools, die nur mit einer gesockelten Spezial-Rune rollen (poe2db: „Can roll … modifiers“): Katla's Gloom (decay),
 # Kolr's Hunt (marksman), Medved's Tending (soul), Thrud's Might (destruction), Uhtred's Sidereus (chronomancy), Vorana's Carnage (berserking).
 # poe2db hat dafür keine Gewichtung (überall 1) → Annahme 1000 pro Stufe (wie craftofexile).
@@ -27,8 +27,9 @@ RUNE_WEIGHT = 1000
 # Corrupted (Vaal-Verzauberungen; im Spiel alle gleich wahrscheinlich, Feld 1 = 5 „Verzauberung“).
 # corruption_upgrade = verbesserte Verzauberungen (nur per Orb of Sacrifice, Feld 1 = 6, Gewicht 0 = rollt nie zufällig),
 # breach_otherworldly = Otherworldly-Mods (nur per Altered Collarbone beim Aufdecken, Gewichtung fehlt → 1000).
-SPECIAL_POOLS = {"desecrated": 1000, "corrupted": 100, "corruption_upgrade": 0, "breach_otherworldly": 1000}
-# Für den Datencheck: Mod-Pools auf den poe2db-Seiten. USED = eingebaut, KNOWN = bekannt (Stand 0.5.5), aber nicht benutzt.
+# bloodmark (1.0, Liga Conquerors of Wraeclast) = „of Blood“-Suffixe per Bloodvial (ersetzt einen Suffix nach Wahl), Gewichtung fehlt → 1000.
+SPECIAL_POOLS = {"desecrated": 1000, "corrupted": 100, "corruption_upgrade": 0, "breach_otherworldly": 1000, "bloodmark": 1000}
+# Für den Datencheck: Mod-Pools auf den poe2db-Seiten. USED = eingebaut, KNOWN = bekannt (Stand 1.0), aber nicht benutzt.
 # Taucht nach einem Patch ein anderer Pool mit Inhalt auf, meldet der Datencheck ihn als neu.
 USED_POOLS = {"normal", "essence", "perfect_essence", *RUNE_POOLS, *SPECIAL_POOLS}
 KNOWN_POOLS = {"socketable", "bonded", "breach_minion", "breach_caster", "liquid"}
@@ -41,7 +42,7 @@ PAGES = {
     "weapon": ["Claws", "Daggers", "Wands", "One_Hand_Swords", "One_Hand_Axes", "One_Hand_Maces", "Sceptres", "Spears",
                "Flails", "Bows", "Staves", "Two_Hand_Swords", "Two_Hand_Axes", "Two_Hand_Maces", "Quarterstaves",
                "Crossbows", "Traps", "Talismans"],
-    "offhand": ["Quivers", "Shields_str", "Shields_str_dex", "Shields_str_int", "Bucklers", "Foci"],
+    "offhand": ["Quivers", "Tower_Shields", "Targes", "Crest_Shields", "Bucklers", "Foci"],   # Schilde seit 1.0 eigene Klassen (vorher Shields_str/_str_dex/_str_int)
     "armour": [f"{kind}_{attr}" for kind in ("Body_Armours", "Helmets", "Gloves", "Boots")
                for attr in ("str", "dex", "int", "str_dex", "str_int", "dex_int")] + ["Body_Armours_str_dex_int"],
     "jewellery": ["Amulets", "Rings", "Belts"],
@@ -74,6 +75,8 @@ def parse_page(body: str) -> dict:
     if i < 0:
         raise ValueError("keine Mod-Daten auf der Seite gefunden")
     data, _ = json.JSONDecoder().raw_decode(body, i + len("new ModsView("))
+    if not isinstance(data, dict) or not data.get("normal"):
+        raise ValueError("poe2db hat für diese Item-Klasse (noch) keine Mod-Daten")
     mods = []
     for m in data.get("normal") or []:
         gen = _int(m.get("ModGenerationTypeID"))
@@ -139,6 +142,12 @@ class CraftDB:
                 req = urllib.request.Request(URL.format(page=page), headers=HEADERS)
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     out = parse_page(resp.read().decode("utf-8", "replace"))
+                self._mark_empty(page, False)
+            except ValueError:
+                self._mark_empty(page, True)   # Seite da, aber ohne Mods (1.0: Crest_Shields) → Datencheck meldet es
+                if file.exists():
+                    return file.read_bytes()
+                raise
             except Exception:
                 if file.exists():
                     return file.read_bytes()  # offline: alten Stand weiter benutzen
@@ -149,6 +158,22 @@ class CraftDB:
             tmp.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             tmp.replace(file)
             return file.read_bytes()
+
+    def _mark_empty(self, page: str, empty: bool):
+        """Merkt sich Seiten ohne Mod-Daten (für den Datencheck) in _empty.json."""
+        file = self.dir / "_empty.json"
+        try:
+            j = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            j = {}
+        if empty == (page in j):
+            return
+        if empty:
+            j[page] = time.time()
+        else:
+            j.pop(page, None)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps(j), encoding="utf-8")
 
     def index(self) -> dict:
         """Seitenliste von poe2db (Modifiers → Links mit #ModifiersCalc), einmal am Tag. Offline: alter Stand."""
@@ -173,6 +198,12 @@ class CraftDB:
             file.write_text(json.dumps(out), encoding="utf-8")
             return out
 
+    def _empty(self) -> dict:
+        try:
+            return json.loads((self.dir / "_empty.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
     def check(self) -> dict:
         """Für den Datencheck: neue/weggefallene Seiten und Mod-Pools der zwischengespeicherten Seiten."""
         idx = self.index()
@@ -194,7 +225,7 @@ class CraftDB:
             "index": {"checked": idx.get("checked"), "count": len(listed), "error": idx.get("error"),
                       "new": sorted(listed - ALL_PAGES) if listed else [],
                       "gone": sorted(ALL_PAGES - listed) if listed else []},
-            "cached": cached, "scanned": scanned, "oldest": oldest,
+            "cached": cached, "scanned": scanned, "oldest": oldest, "empty": sorted(self._empty()),
             "pools": {k: sorted(v) for k, v in sorted(pools.items())},
             "used": sorted(USED_POOLS), "known": sorted(KNOWN_POOLS),
         }

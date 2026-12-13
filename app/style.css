@@ -545,7 +545,16 @@ button.card-cat.link:hover { text-decoration: underline; text-underline-offset: 
 .price-table tbody tr:hover { background: rgba(255, 255, 255, .03); }
 .price-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .price-table .ic { width: 40px; padding: 2px 4px; }
-.price-table .ic img { width: 32px; height: 32px; display: block; }
+.price-table .ic img { width: 32px; height: 32px; display: block; object-fit: contain; }
+.price-table th.sortable { cursor: pointer; user-select: none; }
+.price-table th.sortable:hover, .price-table th.sortable.on { color: var(--text); }
+.price-table th .dir { margin-left: 5px; font-size: 9px; color: var(--gold-2); }
+.price-table td a { color: inherit; }
+.price-table td a:hover { color: var(--gold-2); }
+.market-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-bottom: 16px; }
+.market-bar .inline-search { margin-bottom: 0; flex: 1 1 260px; }
+.market-bar .toggle { font-size: 13px; color: var(--text-2); }
+.market-count { font-size: 12px; margin: -4px 0 8px 2px; }
 .chg.up { color: var(--ok); }
 .chg.down { color: var(--danger); }
 .spark { width: 60px; height: 20px; vertical-align: middle; margin-right: 8px; }
@@ -978,6 +987,7 @@ button.card-cat.link:hover { text-decoration: underline; text-underline-offset: 
 .cr-tag.des { background: rgba(143, 209, 138, .15); color: #8fd18a; }
 .cr-tag.frac { background: rgba(196, 160, 106, .18); color: #d9b77e; }
 .cr-tag.vaal { background: rgba(224, 100, 95, .15); color: var(--danger); }
+.cr-tag.blood { background: rgba(190, 40, 60, .18); color: #ef6f80; }
 .cr-corrupt { display: inline-flex; align-items: center; gap: 4px; margin-left: 10px; font-size: 12px; color: var(--danger); cursor: pointer; }
 .cr-desbtn { font-size: 11px; font-weight: 700; width: 22px; color: var(--muted); }
 .cr-desbtn.on { color: #8fd18a; }

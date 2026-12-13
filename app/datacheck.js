@@ -3,9 +3,9 @@
    gedacht für große Patches (z. B. 1.0), damit man sofort sieht, was nachzubauen ist.
    Server: /api/datacheck. Hier zusätzlich: Item-Klassen gegen Crafting-Liste und Ausrüstungs-Slots. */
 (() => {
-  // Stand 0.5.5: Atlas-Bereiche, die die App kennt. Ein neuer Bereich = meist eine neue Liga-Mechanik.
+  // Stand 0.5.5 (in 1.0 unverändert): Atlas-Bereiche, die die App kennt. Ein neuer Bereich = meist eine neue Liga-Mechanik.
   const KNOWN_SUBTREES = ['Abyss', 'Breach', 'Delirium', 'Expedition', 'Incursion', 'Ritual'];
-  // Stand 0.5.5: Grundtypen ohne Mod-Seite bei poe2db (Klasse|Attribut; leeres Attribut = Sonder-Basen wie „Golden Plate“)
+  // Stand 1.0: Grundtypen ohne Mod-Seite bei poe2db (Klasse|Attribut; leeres Attribut = Sonder-Basen wie „Golden Plate“)
   const KNOWN_GAPS = ['Helmet|str_dex_int', 'Gloves|str_dex_int', 'Boots|str_dex_int'];
   const knownGap = (b) => !b[5] || KNOWN_GAPS.includes(`${b[1]}|${b[5]}`);
   const DAY = 86400;
@@ -58,6 +58,8 @@
         `New item classes on poe2db that crafting doesn't know yet: <b>${cr.index.new.map(esc).join(', ')}</b>`));
       if (cr.index.gone.length) todo.push(L(`Diese Crafting-Seiten gibt es bei poe2db nicht mehr: <b>${cr.index.gone.map(esc).join(', ')}</b>`,
         `These crafting pages no longer exist on poe2db: <b>${cr.index.gone.map(esc).join(', ')}</b>`));
+      if (cr.empty?.length) todo.push(L(`poe2db hat für diese Item-Klassen (noch) keine Mod-Daten – Crafting dafür geht erst, wenn sie da sind: <b>${cr.empty.map(esc).join(', ')}</b>`,
+        `poe2db has no mod data for these item classes (yet) – crafting them works once it is there: <b>${cr.empty.map(esc).join(', ')}</b>`));
       const pools = Object.keys(cr.pools || {});
       const fresh = pools.filter((p) => !cr.used.includes(p) && !cr.known.includes(p));
       fresh.forEach((p) => todo.push(L(`Neuer Mod-Pool <b>${esc(p)}</b> bei poe2db (z. B. ${cr.pools[p].slice(0, 3).map(esc).join(', ')}) – eine neue Crafting-Mechanik?`,
