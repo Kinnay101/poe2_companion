@@ -2,6 +2,39 @@
 
 <!-- Neue Versionen trägt tools/release.py hier oben ein (## X.Y.Z – JJJJ-MM-TT, darunter Punkte mit „- “). -->
 
+## 1.0.1 – 2026-12-17
+
+- Guides: "Builds" is now "Builds & Guides", with a switch between your own builds and guides you follow
+- Guides: link a guide to your build and see what is still missing: passives, gems, supports and gear, with item values compared in colour
+- Guides: load a new version of a guide without losing your own name, notes and tags
+- Builds: view only until you press "Edit character", so nothing changes by accident
+- Builds: weapon set passives in red and green, with their own point limits
+- Builds: character stats from Path of Building and poe.ninja (damage, defences, resistances)
+- Builds: item view with base values, requirements, mod tiers and possible rolls
+- Builds: runes are shown on the items and can be socketed yourself
+- Builds: trade button on items, opens the trade site with a ready-made search
+- Builds: league filter, and drag to reorder the list
+- Import: poe.ninja links in other languages now work, Mobalytics files bring item pictures and mods, characters without an ascendancy are imported correctly
+- Prices: price history for every item with chart, volume and table
+- Prices: look up past leagues and compare how an item developed on the same league day
+- Prices: favourites, and item descriptions when you hover over the picture or name
+- Crafting: liquid emotions for jewels, Genesis Tree mods for rings and belts, bloodvial prices
+- Crafting: the planner now handles desecrated and essence mods correctly
+- Game log: play time, deaths and acts of your characters also show up on your other devices
+- Phone: back gesture, landscape mode, offline start, full screen trees and bigger buttons
+- Phone: tapping a passive shows its info first instead of allocating it right away
+- Phone: reorder tasks by dragging, swipe through images
+- Overview: default links for trade, poe.ninja, PoE2DB, poe2.re and FilterBlade, drag tiles to reorder
+- Settings: new layout with sections, and the current league is picked automatically
+- Account: sign in or create an account with the new button at the top right
+- Feedback: new page to report bugs and ideas, also without an account
+- Saving: changes are kept when you are offline or saving fails, and the app asks before discarding what you typed
+- App: no longer stops after standby, and can be restarted from the app if it does
+- Fixed: undo could also remove later changes
+- Fixed: account sync could lose a change made at the same moment
+- Fixed: crafting could crash when switching items, and some simulations never ended
+- Fixed: many layout problems on small and very large screens
+
 ## 1.0.0 – 2026-12-13
 
 - First release

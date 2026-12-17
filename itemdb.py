@@ -9,6 +9,7 @@ Typen: Skill → [Skill-Typen inkl. Diener-Typen], Support → {"a": erlaubt, "x
 Beschreibung/Werte stehen in skills.json (≈ 14 MB) – das wird nur geladen, wenn sich die Spielversion ändert (cache/items/gems.json).
 """
 
+import html
 import json
 import re
 import threading
@@ -20,7 +21,7 @@ from pathlib import Path
 BASE_URL = "https://repoe-fork.github.io/poe2/"
 HEADERS = {"User-Agent": "PoE2-Companion/1.0 (private tool)"}
 TTL = 24 * 3600
-VERSION = 6   # erhöhen, wenn sich items.json ändert
+VERSION = 13   # erhöhen, wenn sich items.json ändert
 ART_PATH = re.compile(r"^Art/2D(Items|Art/SkillIcons)/[A-Za-z0-9_/\-]+$")
 
 # Item-Klassen, die man ausrüsten kann (inkl. Fläschchen/Talismane) – Rest (Währung, Quest, Heist …) bleibt draußen
@@ -30,6 +31,8 @@ EQUIP = {
     "Two Hand Sword", "One Hand Axe", "Two Hand Axe", "Flail", "Dagger", "Claw", "Staff", "Wand", "Sceptre",
     "LifeFlask", "ManaFlask", "UtilityFlask", "Jewel", "TrapTool",
 }
+# Uniques haben bei RePoE teils eigene Klassen-Namen → unsere (Waffen-Slots prüfen nur auf „Mace“/„Sword“)
+UNIQUE_CLASS = {"Charm": "UtilityFlask", "Flask": "LifeFlask ManaFlask", "Focii": "Focus", "Mace": "Mace", "Sword": "Sword"}
 GEMS = {"Active Skill Gem": "a", "Support Skill Gem": "s", "Meta Skill Gem": "m"}
 
 _lock = threading.Lock()
@@ -186,6 +189,125 @@ def _art(vi) -> str:
     return f[:-4] if f.endswith(".dds") else f
 
 
+# --- Trade-Links: Mod-Text → Kennung auf der Trade-Seite („explicit.stat_<Zahl>“). Die Zahl ist ein Prüfwert (MurmurHash2)
+# der internen Stat-Namen, wie ihn auch Path of Building berechnet → kein Abruf bei GGG nötig, nur RePoE-Daten.
+TRADE_DOMAINS = {"item", "misc", "flask", "desecrated"}
+
+
+def _murmur2(data: bytes, seed: int) -> int:
+    m, n, mask = 0x5BD1E995, len(data), 0xFFFFFFFF
+    h, i = (seed ^ n) & mask, 0
+    while n - i >= 4:
+        k = int.from_bytes(data[i:i + 4], "little") * m & mask
+        k = (k ^ k >> 24) * m & mask
+        h = (h * m & mask) ^ k
+        i += 4
+    if n - i:
+        h = (h ^ int.from_bytes(data[i:], "little")) * m & mask
+    h = (h ^ h >> 13) * m & mask
+    return h ^ h >> 15
+
+
+def trade_hash(stat_ids) -> int:
+    return _murmur2(b"".join(_murmur2(s.encode(), 0xC58F1A7B).to_bytes(4, "little") for s in stat_ids), 0x02312233)
+
+
+def _mod_key(text: str) -> str:
+    """„+(10-19) to maximum Life“ → „+# to maximum life“ (dieselbe Regel steht in builds.js, modKey())"""
+    text = re.sub(r"\[(?:[^\]|]*\|)?([^\]]*)\]", r"\1", text)
+    text = re.sub(r"\(-?[\d.]+[-–—]-?[\d.]+\)", "#", text)
+    return re.sub(r"\d+(?:\.\d+)?", "#", text).strip().lower()
+
+
+def trade_map(mods: dict, descriptions: list) -> dict:
+    """{Mod-Text: [Kennung global, Kennung „(Local)“]} – 0 = gibt es nicht"""
+    group, found, rest = {}, {}, []
+    for d in descriptions:
+        for s in d.get("ids") or []:
+            group.setdefault(s, tuple(d["ids"]))
+
+    def add(text, ids):
+        c = found.setdefault(text, {})
+        c[ids] = c.get(ids, 0) + 1
+
+    for m in mods.values():
+        if m.get("domain") not in TRADE_DOMAINS:
+            continue
+        ids = list(dict.fromkeys(group.get(s["id"], (s["id"],)) for s in m.get("stats") or []))
+        lines = [_mod_key(x) for x in (m.get("text") or "").split("\n") if x.strip()]
+        if len(lines) == 1 and len(ids) == 1:
+            add(lines[0], ids[0])
+        elif lines and ids:
+            rest.append((lines, ids))
+    for lines, ids in rest:   # Mods mit mehreren Zeilen: bekannte Zeilen abziehen, bleibt genau eine übrig → zuordnen
+        known = {x: g for x in lines for g in ids if g in found.get(x, {})}
+        lines, ids = [x for x in lines if x not in known], [g for g in ids if g not in known.values()]
+        if len(lines) == 1 and len(ids) == 1:
+            add(lines[0], ids[0])
+    out = {}
+    for text, c in found.items():
+        if "#" not in text and len(text) > 120:
+            continue
+        pair = [0, 0]
+        for ids, _ in sorted(c.items(), key=lambda x: x[1]):   # häufigste zuletzt = gewinnt
+            pair["local_" in ids[0]] = trade_hash(ids)
+        out[text] = pair
+    return out
+
+
+# --- Beschreibungen für die Preise-Seite (Währung, Omen, Essenzen, Fragmente …), Schlüssel = englischer Name wie bei poe.ninja
+CURRENCY_PAGE = "https://poe2db.tw/us/Stackable_Currency"
+SKIP_INFO = {"QuestItem", "SoulCore", "Microtransaction", "PinnacleKey_OLD"}   # SoulCore = Runen usw., stehen mit Wirkung in „runes“
+VAULT_KEY = "Open a Reliquary portal by using this item at The Reliquary Vault. Can only be used once."   # fehlt bei RePoE
+
+
+def currency_details(page: str) -> dict:
+    """poe2db-Liste aller Währungen → {Name: [kleinste Mod-Stufe, ["Helmet: +1 to …"]]}; nur Items, zu denen es etwas davon gibt."""
+    out = {}
+    for m in re.finditer(r'<a [^>]*><img [^>]*>([^<]{3,80})</a><div>(.*?)(?=<div class="col"|$)', page, re.S):
+        lv = re.search(r"Minimum Modifier Level</a>:\s*<span[^>]*>(\d+)", m[2])
+        lines = []
+        for x in re.findall(r'<div class="explicitMod">(.*?)</div>', m[2], re.S)[1:]:   # die erste Zeile ist die Beschreibung (kommt von RePoE)
+            t = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<br ?/?>", " / ", x)))).strip()
+            if re.match(r"[A-Z][A-Za-z, \-]+: ", t):   # „Item-Art: Mod“
+                lines.append(t.replace("—", "-"))
+        if lv or lines:
+            out[html.unescape(m[1]).strip()] = [int(lv[1]) if lv else 0, lines]
+    return out
+
+
+def item_info(bases: dict, details: dict) -> dict:
+    """{Name: [Beschreibung, Anwendung, Stapelgröße, kleinste Mod-Stufe, [Mods je Item-Art]]}"""
+    out = {}
+    for b in bases.values():
+        p, name, cls = b.get("properties") or {}, b.get("name"), b.get("item_class")
+        if not name or cls in EQUIP or cls in GEMS or cls in SKIP_INFO or b.get("release_state") != "released":
+            continue
+        text = _clean(p.get("description") or "")
+        use = _clean(p.get("directions") or "") or (VAULT_KEY if cls == "VaultKey" else "")
+        stack = p.get("stack_size") or 1
+        if (text or use) and (name not in out or stack > out[name][2]):   # gleicher Name mehrfach: die Quest-Fassung ist nicht stapelbar
+            out[name] = [text, use, stack, *details.get(name, [0, []])]
+    return out
+
+
+def _implicits(ids, mods: dict):
+    """Implicits eines Grundtyps → (Texte, {Element: % des Grundschadens}). „…ImplicitDisplay<Skill>1“ hat keinen Text = gewährter Skill."""
+    lines, conv = [], {}
+    for i in ids or []:
+        m = mods.get(i) or {}
+        skill = re.search(r"ImplicitDisplay(?:OffHand)?([A-Z]\w*?)\d*$", i)
+        if m.get("text"):
+            lines += [_clean(x) for x in m["text"].split("\n") if x.strip()]
+        elif skill:
+            lines.append("Grants Skill: " + re.sub(r"(?<=[a-z])(?=[A-Z])", " ", skill.group(1)))
+        for s in m.get("stats") or []:
+            d = re.match(r"local_weapon_implicit_hidden_%_base_damage_is_(\w+)$", s.get("id", ""))
+            if d:
+                conv[d.group(1)] = s.get("max") or 0
+    return lines, conv
+
+
 class ItemDB:
     def __init__(self, cache_dir: Path):
         self.dir = cache_dir
@@ -210,6 +332,7 @@ class ItemDB:
             return self.file.read_bytes()
 
     def _update(self):
+        self.dir.mkdir(parents=True, exist_ok=True)   # vor allem anderen: die Teil-Caches (Gems, Trade, Währung) schreiben auch hierhin
         version = ""
         try:
             m = re.search(rb"PoE2 version ([0-9.]+)", _fetch(BASE_URL, timeout=15)[:4000])
@@ -218,33 +341,79 @@ class ItemDB:
             pass
         bases_raw = json.loads(_fetch(BASE_URL + "base_items.min.json"))
         uniques_raw = json.loads(_fetch(BASE_URL + "uniques.min.json"))
-        bases, gems, seen = [], {}, set()
+        trade, implicits = self._trade(version, {i for b in bases_raw.values() for i in b.get("implicits") or []})
+        bases, gems, runes, seen = [], {}, {}, set()
+        try:
+            augments = json.loads(_fetch(BASE_URL + "augments.min.json"))
+        except Exception:
+            augments = {}   # dann nur Namen und Bilder der Runen
         for mid, b in bases_raw.items():
             cls, art = b.get("item_class"), _art(b.get("visual_identity"))
             if not art or not b.get("name"):
                 continue
             if cls in GEMS:
                 gems[mid] = [b["name"], art, GEMS[cls]]
+            elif cls == "SoulCore" and b.get("release_state") == "released":   # Runen, Soul Cores, Idole … für die Sockel
+                cats = (augments.get(mid) or {}).get("categories") or {}
+                # [Bild, {Item-Art: [Wirkung …]}, benötigtes Level]
+                runes[b["name"]] = [art, {k: [_clean(x) for t in v.get("stat_text") or [] for x in t.split("\n") if x.strip()] for k, v in cats.items()},
+                                    (augments.get(mid) or {}).get("required_level") or 1]
             elif cls in EQUIP and b.get("release_state") == "released" and (b["name"], cls) not in seen:
                 seen.add((b["name"], cls))
                 req = b.get("requirements") or {}
-                # [Name, Klasse, Bild, Breite, Höhe, Attribut, Drop-Level, Werte, benötigtes Level]
+                imp = _implicits(b.get("implicits"), implicits)
+                # [Name, Klasse, Bild, Breite, Höhe, Attribut, Drop-Level, Werte, benötigtes Level, [STR, DEX, INT], Implicits, {Element: % Grundschaden}]
                 bases.append([b["name"], cls, art, b.get("inventory_width", 1), b.get("inventory_height", 1),
-                              _attr(b.get("tags") or []), b.get("drop_level", 1), _props(b.get("properties")), req.get("level", 1)])
+                              _attr(b.get("tags") or []), b.get("drop_level", 1), _props(b.get("properties")), req.get("level", 1),
+                              [req.get(k) or 0 for k in ("strength", "dexterity", "intelligence")], imp[0], imp[1]])
         uniques = []
         for u in (uniques_raw.values() if isinstance(uniques_raw, dict) else uniques_raw):
             art = _art(u.get("visual_identity"))
-            if art and u.get("name") and not u.get("is_alternate_art") and u.get("item_class") in EQUIP:
-                uniques.append([u["name"], u["item_class"], art, u.get("inventory_width", 1), u.get("inventory_height", 1)])
+            cls = u.get("item_class")
+            if art and u.get("name") and not u.get("is_alternate_art") and (cls in EQUIP or cls in UNIQUE_CLASS):
+                uniques.append([u["name"], UNIQUE_CLASS.get(cls, cls), art, u.get("inventory_width", 1), u.get("inventory_height", 1)])
         try:
             self._gem_details(gems, version)
         except Exception:
             pass   # ohne Beschreibungen – Namen und Bilder reichen zur Not
-        out = {"v": VERSION, "checked": time.time(), "game": version, "bases": bases, "uniques": uniques, "gems": gems}
-        self.dir.mkdir(parents=True, exist_ok=True)
+        out = {"v": VERSION, "checked": time.time(), "game": version, "bases": bases, "uniques": uniques, "gems": gems, "runes": runes, "trade": trade,
+               "info": item_info(bases_raw, self._currency())}
         tmp = self.file.with_suffix(".tmp")
         tmp.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         tmp.replace(self.file)
+
+    def _currency(self) -> dict:
+        """Mods von Essenzen, Emotions, Alloys und die kleinste Mod-Stufe der Orbs (poe2db, eine Seite). Nicht erreichbar → letzter Stand."""
+        cache = self.dir / "currency.json"
+        try:
+            data = currency_details(_fetch(CURRENCY_PAGE).decode("utf-8", "ignore"))
+            if len(data) > 50:   # sonst hat sich der Aufbau der Seite geändert
+                cache.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+                return data
+        except Exception:
+            pass
+        try:
+            return json.loads(cache.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _trade(self, version: str, need: set):
+        """(Trade-Kennungen, Implicit-Mods der Grundtypen) aus mods.json. Nur neu laden (≈ 10 MB), wenn sich die Spielversion ändert. Fehler = leer, dann sucht der Trade-Link nur nach Name/Grundtyp."""
+        cache = self.dir / "trade.json"
+        try:
+            old = json.loads(cache.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = None
+        if old and old.get("v") == VERSION and (old.get("game") == version or not version):
+            return old["data"], old.get("imp") or {}
+        try:
+            mods = json.loads(_fetch(BASE_URL + "mods.min.json", timeout=120))
+            imp = {i: {"text": mods[i].get("text"), "stats": mods[i].get("stats")} for i in need if i in mods}
+            data = trade_map(mods, json.loads(_fetch(BASE_URL + "stat_translations/stat_descriptions.min.json", timeout=60)))
+            cache.write_text(json.dumps({"v": VERSION, "game": version, "data": data, "imp": imp}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            return data, imp
+        except Exception:
+            return (old or {}).get("data") or {}, (old or {}).get("imp") or {}
 
     def _gem_details(self, gems: dict, version: str):
         """Farbe, Tags, Beschreibung, Symbol und Werte an die Gems hängen (skill_gems.json + skills.json von RePoE)."""
@@ -266,6 +435,7 @@ class ItemDB:
             extra = {}
             for mid, g in sg.items():
                 sk = skills.get((g.get("grants_skills") or [""])[0]) or {}
+                more = []    # Typen der Teil-Skills (Falle wirft nur, der ausgelöste Teil trifft): Supports dürfen auch dazu passen
                 tags = []
                 for t in g.get("tags") or []:
                     disp = names.get(t, t.replace("_", " ").title())
@@ -281,10 +451,15 @@ class ItemDB:
                     text = act.get("description") or ""
                     stats, info = _skill_info(sk, g.get("crafting_level") or 1, "a")
                     types = sorted(set(act.get("types") or []) | set(act.get("minion_types") or []))
+                    for other in (g.get("grants_skills") or [])[1:]:
+                        oa = (skills.get(other) or {}).get("active_skill") or {}
+                        ot = sorted(set(oa.get("types") or []) | set(oa.get("minion_types") or []))
+                        if ot and ot != types and ot not in more:
+                            more.append(ot)
                 icon = re.sub(r"\.dds$", "", g.get("icon_dds_file") or "")
                 extra[mid] = [g.get("color") or "w", tags, _clean(text), icon if ART_PATH.match(icon) else "",
                               _shown(g),
-                              stats, g.get("recommended_supports") or [], types, info]
+                              stats, g.get("recommended_supports") or [], types, info, more]
             tmp = cache.with_suffix(".tmp")
             tmp.write_text(json.dumps({"v": VERSION, "game": version, "data": extra}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             tmp.replace(cache)

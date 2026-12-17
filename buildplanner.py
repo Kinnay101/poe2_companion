@@ -53,7 +53,7 @@ def listing() -> dict:
 
 def _file(name: str) -> Path:
     if not NAME.match(name) or ".." in name:
-        raise ValueError("Ungültiger Dateiname")
+        raise ValueError("Invalid file name")
     return planner_dir() / name
 
 
@@ -66,13 +66,13 @@ def read(name: str) -> bytes:
 
 def write(name: str, body: bytes) -> str:
     if len(body) > MAX_BYTES:
-        raise ValueError("Datei zu groß")
+        raise ValueError("File too large")
     build = json.loads(body.decode("utf-8"))
     if not isinstance(build, dict) or not isinstance(build.get("name"), str):
-        raise ValueError("Keine gültige Build-Datei")
+        raise ValueError("Not a valid build file")
     f = _file(name)
     if not game_dir().is_dir():
-        raise FileNotFoundError("PoE2-Ordner nicht gefunden – ist das Spiel auf diesem Rechner installiert?")
+        raise FileNotFoundError("PoE2 folder not found – is the game installed on this PC?")
     f.parent.mkdir(exist_ok=True)
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(build, ensure_ascii=False, indent=2), encoding="utf-8")

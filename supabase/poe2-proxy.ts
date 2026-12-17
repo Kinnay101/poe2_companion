@@ -52,17 +52,28 @@ async function prices(league: string, type: string) {
   for (const i of data.core?.items || []) meta[i.id] = i;
   const items = (data.lines || []).map((line: any) => {
     const info = meta[line.id] || {}, spark = line.sparkline || {};
-    return { id: line.id, name: info.name || line.id, image: info.image ? (info.image.startsWith('http') ? info.image : IMAGE_BASE + info.image) : null, value: line.primaryValue,
+    return { id: line.id, name: info.name || line.id, slug: info.detailsId, image: info.image ? (info.image.startsWith('http') ? info.image : IMAGE_BASE + info.image) : null, value: line.primaryValue,
       volume: line.volumePrimaryValue, change: spark.totalChange, spark: spark.data || [] };
   });
   const core = data.core || {};
   return { league, type, items, rates: core.rates || {}, primary: core.primary, fetched: Math.floor(Date.now() / 1000) };
 }
 
+// Preisverlauf wie /api/market/history des PC-Servers (market.py → history)
+async function history(league: string, type: string, id: string) {
+  if (!/^[A-Za-z0-9 _'-]{1,60}$/.test(league) || !/^[A-Za-z]{1,40}$/.test(type) || !/^[a-z0-9:-]{1,100}$/.test(id)) throw new Error('bad request');
+  let data: any;
+  try { data = await getJson(`${NINJA}/economy/exchange/current/details?${new URLSearchParams({ league, type, id })}`); }
+  catch (e: any) { if (e.message === 'HTTP 404') return { none: true, pairs: [] }; throw e; }
+  const pairs = (data.pairs || []).map((p: any) => ({ id: p.id, volume: p.volumePrimaryValue || 0,
+    history: (p.history || []).filter((h: any) => h.rate).reverse().map((h: any) => [h.timestamp.slice(0, 10), h.rate, h.volumePrimaryValue || 0]) }));
+  return { id: data.item?.id, pairs, fetched: Math.floor(Date.now() / 1000) };
+}
+
 // PoB-Code wie /api/pob des PC-Servers (server.py → fetch_pob)
 async function pob(url: string) {
   url = (url || '').trim();
-  let m = url.match(/^https?:\/\/(?:www\.)?poe\.ninja\/poe2\/builds\/([^/?#]{1,60})\/character\/([^/?#]{1,80})\/([^/?#]{1,80})/);
+  let m = url.match(/^https?:\/\/(?:www\.)?poe\.ninja\/poe2\/builds\/([^/?#]{1,60})\/character\/([^/?#]{1,400})\/([^/?#]{1,400})/);
   let league = '', account = '', name = '';
   if (m) [league, account, name] = m.slice(1).map(decodeURIComponent);
   else if ((m = url.match(/^pob2:\/*poeninja\/+overview\/code\?(.+)$/))) {
@@ -110,6 +121,7 @@ Deno.serve(async (req) => {
     switch (q.get('kind')) {
       case 'leagues': return json(req, 200, await leagues(q.get('all') === '1'));
       case 'market': return json(req, 200, await prices(q.get('league') || 'Standard', q.get('type') || 'Currency'));
+      case 'history': return json(req, 200, await history(q.get('league') || 'Standard', q.get('type') || 'Currency', q.get('id') || ''));
       case 'pob': return json(req, 200, { code: await pob(q.get('url') || '') });
       default: return json(req, 400, { error: 'unknown kind' });
     }

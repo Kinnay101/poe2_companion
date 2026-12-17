@@ -40,7 +40,7 @@
     for (const p of D.atlas || []) if (planLine(p) === key) p.nodes = p.nodes.filter((id) => A.nodes.has(id));
     if (A.sb && planLine(A.sb) === key) A.sb.nodes = A.sb.nodes.filter((id) => A.nodes.has(id));
   }
-  function useLine(line) { Object.assign(A, A.lines[line]); A.line = line; }
+  function useLine(line) { if (A.line !== line) A.tap = A.hover = null; Object.assign(A, A.lines[line]); A.line = line; }
   async function ensureLine(line) {
     A.error = null;
     try {
@@ -153,7 +153,12 @@
   function change(msg, fn) {
     const p = plan(), before = JSON.stringify(p);
     fn(p); save(p); refresh();
-    toast(msg, { label: L('Rückgängig', 'Undo'), fn: async () => { for (const k of Object.keys(p)) delete p[k]; Object.assign(p, JSON.parse(before)); save(p); await relineRefresh(); } });
+    toast(msg, { label: L('Rückgängig', 'Undo'), fn: async () => {
+      const q = p === A.sb ? p : D.atlas.find((a) => a.id === p.id);   // nach einem Abgleich ist es ein anderes Objekt
+      if (!q) return;
+      for (const k of Object.keys(q)) delete q[k];
+      Object.assign(q, JSON.parse(before)); save(q); await relineRefresh();
+    } });
   }
 
   function plan() {
@@ -254,7 +259,7 @@
       ${A.masters.length ? masterButton(p) : ''}
       ${editing() ? `<button class="icon-btn" data-action="atlas-reset" title="${L('Zurücksetzen', 'Reset')}">${icon('refresh')}</button>` : ''}
       ${A.embed ? `<button class="btn btn-sm ${A.edit ? 'btn-primary' : ''}" data-action="atlas-edit">${A.edit ? `${icon('check')}${L('Fertig', 'Done')}` : `${icon('edit')}${L('Bearbeiten', 'Edit')}`}</button>` : ''}
-      <button class="icon-btn ${A.side ? 'on' : ''}" data-action="atlas-side" title="${L('Zusammenfassung', 'Summary')}">${icon('sidebar')}</button>`;
+      <button class="icon-btn ${A.side ? 'on' : ''}" data-action="atlas-side" title="${L('Zusammenfassung', 'Summary')}">${icon('sidebar')}</button>${A.embed && !A.entry ? fullBtn() : ''}`;
 
   function runSearch() {
     const q = A.search.trim().toLowerCase();
@@ -354,7 +359,7 @@
   }
   const rerenderMasters = () => { const b = $a('#at-mbody'); if (b) b.innerHTML = masterHtml(); };
 
-  const refresh = () => { bar(); tools(); side(); draw(); };
+  const refresh = () => { bar(); tools(); side(); sheet(); draw(); };
   /** Nach einem Linienwechsel des Plans: Daten der Linie laden, dann neu zeichnen */
   async function relineRefresh() {
     const want = planLine(plan());
@@ -403,7 +408,7 @@
     for (const x of A.trees) { const f = x.frame || [x.cx - x.w / 2, x.cy - x.h / 2, x.cx + x.w / 2, x.cy + x.h / 2]; x0 = Math.min(x0, f[0]); y0 = Math.min(y0, f[1]); x1 = Math.max(x1, f[2]); y1 = Math.max(y1, f[3]); }
     A.view = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, s: Math.min(w / (x1 - x0 + 300), h / (y1 - y0 + 300)) };
   }
-  function draw() { if (!canvas || !A.nodes || raf) return; raf = requestAnimationFrame(() => { raf = 0; paint(); }); }
+  function draw() { if (!canvas || !A.nodes || raf) return; raf = requestAnimationFrame(() => { raf = 0; if (canvas) paint(); }); }   // ohne canvas: Seite schon gewechselt
 
   function paint() {
     const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
@@ -447,10 +452,13 @@
       const fs = Math.max(14 / s, 120);
       ctx.font = `650 ${fs}px Segoe UI, sans-serif`; ctx.textBaseline = 'middle';
       ctx.fillStyle = 'rgba(240,206,140,0.95)'; ctx.textAlign = 'left';
-      ctx.fillText(treeLabel(t.id), x0 + 120, y0 + TOP / 2 + 8);
+      const label = treeLabel(t.id), room = fw - 240, sum = `${pts[t.id] || 0} / ${t.max} ${L('Punkte', 'pts')}`;
+      const nameW = ctx.measureText(label).width;   // weit herausgezoomt (Handy): Name verkleinern, Punkte nur wenn noch Platz ist
+      if (nameW > room) ctx.font = `650 ${fs * room / nameW}px Segoe UI, sans-serif`;
+      ctx.fillText(label, x0 + 120, y0 + TOP / 2 + 8);
       ctx.textAlign = 'right'; ctx.fillStyle = pts[t.id] ? 'rgba(240,206,140,0.95)' : 'rgba(200,190,170,0.45)';
       ctx.font = `600 ${fs * 0.8}px Segoe UI, sans-serif`;
-      ctx.fillText(`${pts[t.id] || 0} / ${t.max} ${L('Punkte', 'pts')}`, x1 - 120, y0 + TOP / 2 + 8);
+      if (nameW + ctx.measureText(sum).width + fs < room) ctx.fillText(sum, x1 - 120, y0 + TOP / 2 + 8);
     }
     // Mastery-Verzierungen
     for (const n of A.nodes.values()) {
@@ -515,6 +523,9 @@
         ctx.fillStyle = '#f3dca6'; ctx.font = `700 ${r * 1.2}px Segoe UI, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(ch == null ? '?' : String(ch + 1), bx, by + r * 0.05);
       }
+      if (n.id === A.tap) {   // am Finger angetippt
+        ctx.beginPath(); ctx.arc(n.x, n.y, fs / 2 + 14, 0, Math.PI * 2); ctx.lineWidth = Math.max(3 / s, 12); ctx.strokeStyle = '#ffffff'; ctx.stroke();
+      }
       if (hits.has(n.id)) {
         ctx.beginPath(); ctx.arc(n.x, n.y, fs / 2 + 14, 0, Math.PI * 2);
         ctx.lineWidth = Math.max(2.5 / s, 12); ctx.strokeStyle = A.results[A.resultIdx] === n.id ? '#ffffff' : '#4fc3f7'; ctx.stroke();
@@ -529,26 +540,50 @@
     let best = null, bestD = Infinity;
     for (const n of A.nodes.values()) {
       if (!usable(n) || n.k === 'root') continue;
-      const d = Math.hypot(n.x - x, n.y - y), lim = Math.max((SIZE[n.k] || 54) * 0.75, 10 / s);
+      const d = Math.hypot(n.x - x, n.y - y), lim = Math.max((SIZE[n.k] || 54) * 0.75, (byTouch() ? 20 : 10) / s);
       if (d < lim && d < bestD) { best = n; bestD = d; }
     }
     return best;
+  }
+
+  /** Name, Art, Werte und Optionen eines Knotens (Tooltip und Info-Feld) */
+  function nodeInfo(n, p) {
+    const kind = { normal: L('Atlas-Passiv', 'Atlas passive'), notable: 'Notable', keystone: 'Keystone' }[n.k] || '';
+    return `<div class="tt-name k-${n.k}">${esc(n.n || kind)}</div><div class="tt-kind">${kind} · ${esc(treeLabel(treeOf(n)))}</div>
+      ${n.s.length ? `<div class="tt-stats">${n.s.map((x) => esc(x).replace(/\n/g, '<br>')).join('<br>')}</div>` : ''}
+      ${n.o ? `<div class="tt-opts">${n.o.map((t, i) => `<div class="${p.opts?.[n.id] === i ? 'on' : ''}"><b>${i + 1}</b> ${esc(t)}</div>`).join('')}</div>` : ''}
+      ${n.f ? `<div class="tt-flavour">${esc(n.f)}</div>` : ''}`;
   }
 
   function tip(n, mx, my) {
     const el = $a('#at-tip');
     if (!n) { el.hidden = true; return; }
     const p = plan(), alloc = p.nodes.includes(n.id), path = alloc ? null : shortestPath(p, n.id);
-    const kind = { normal: L('Atlas-Passiv', 'Atlas passive'), notable: 'Notable', keystone: 'Keystone' }[n.k] || '';
-    el.innerHTML = `<div class="tt-name k-${n.k}">${esc(n.n || kind)}</div><div class="tt-kind">${kind} · ${esc(treeLabel(treeOf(n)))}</div>
-      ${n.s.length ? `<div class="tt-stats">${n.s.map((x) => esc(x).replace(/\n/g, '<br>')).join('<br>')}</div>` : ''}
-      ${n.o ? `<div class="tt-opts">${n.o.map((t, i) => `<div class="${p.opts?.[n.id] === i ? 'on' : ''}"><b>${i + 1}</b> ${esc(t)}</div>`).join('')}</div>` : ''}
-      ${n.f ? `<div class="tt-flavour">${esc(n.f)}</div>` : ''}
+    el.innerHTML = `${nodeInfo(n, p)}
       <div class="tt-hint">${!editing() ? L('Zum Ändern oben auf „Bearbeiten“ klicken', 'Click “Edit” above to make changes') : alloc && n.o ? L('Klick: Option wählen oder entfernen', 'Click: choose option or remove') : alloc ? L('Klick: entfernen', 'Click: remove') : path ? L(`Klick: skillen (+${path.length} ${path.length === 1 ? 'Punkt' : 'Punkte'})`, `Click: allocate (+${path.length} ${path.length === 1 ? 'point' : 'points'})`) : L('Nicht erreichbar', 'Not reachable')}</div>`;
     el.hidden = false;
     const wrap = $a('#at-wrap').getBoundingClientRect();
     el.style.left = Math.min(mx + 18, wrap.width - el.offsetWidth - 8) + 'px';
     el.style.top = Math.min(my + 18, wrap.height - el.offsetHeight - 8) + 'px';
+  }
+
+  /** Finger: Info-Feld zum angetippten Knoten (A.tap) */
+  function sheet() {
+    const wrap = $a('#at-wrap'), n = A.tap && A.nodes?.get(A.tap);
+    if (!n || !usable(n)) { A.tap = null; return infoSheet(wrap, 'atlas', null); }
+    const p = plan(), on = p.nodes.includes(n.id), edit = editing(), path = !on && edit ? shortestPath(p, n.id) : null;
+    const state = on ? L('Im Plan', 'In the plan') : !edit ? L('Nicht im Plan', 'Not in the plan') : path ? '' : L('Von hier aus nicht erreichbar', 'Not reachable from here');
+    return infoSheet(wrap, 'atlas', `${nodeInfo(n, p)}${state ? `<div class="tt-hint">${state}</div>` : ''}`,
+      !edit ? '' : on ? `<button class="btn" data-action="atlas-info-do">${n.o ? `${icon('edit')}${L('Option wählen oder entfernen', 'Choose option or remove')}` : `${icon('x')}${L('Entfernen', 'Remove')}`}</button>`
+        : path ? `<button class="btn btn-primary" data-action="atlas-info-do">${icon('plus')}${L(`Skillen (${path.length} ${path.length === 1 ? 'Punkt' : 'Punkte'})`, `Allocate (${path.length} ${path.length === 1 ? 'point' : 'points'})`)}</button>` : '');
+  }
+  function tap(id) {
+    A.tap = A.hover = id;
+    const el = sheet(), n = id && A.nodes.get(id);
+    const v = el && n && clearOfSheet(canvas, A.view, n, el);
+    if (v) A.view = v;
+    if (el) showSheet(el);
+    draw();
   }
 
   function toggle(n) {
@@ -584,19 +619,20 @@
       const r = canvas.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
       if (drag) {
         const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
-        if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
-        if (drag.moved) { A.view.cx = drag.cx - dx / A.view.s; A.view.cy = drag.cy - dy / A.view.s; tip(null); A.hover = null; draw(); return; }
+        if (Math.abs(dx) + Math.abs(dy) > TAP_SLOP(ev)) drag.moved = true;
+        if (drag.moved) { A.view.cx = drag.cx - dx / A.view.s; A.view.cy = drag.cy - dy / A.view.s; tip(null); if (ev.pointerType !== 'touch') A.hover = null; draw(); return; }
       }
+      if (ev.pointerType === 'touch') return;   // Finger: Info-Feld statt Tooltip
       const n = nodeAt(mx, my);
       if ((n?.id || null) !== A.hover) { A.hover = n?.id || null; draw(); }
       canvas.style.cursor = n ? 'pointer' : 'grab';
       tip(n, mx, my);
     });
     canvas.addEventListener('pointerup', (ev) => {
-      if (drag && !drag.moved && ev.button === 0) { const r = canvas.getBoundingClientRect(); const n = nodeAt(ev.clientX - r.left, ev.clientY - r.top); if (n) toggle(n); }
+      if (drag && !drag.moved && ev.button === 0) { const r = canvas.getBoundingClientRect(); const n = nodeAt(ev.clientX - r.left, ev.clientY - r.top); if (ev.pointerType === 'touch') tap(n?.id || null); else { if (A.tap) tap(null); if (n) toggle(n); } }
       drag = null;
     });
-    canvas.addEventListener('pointerleave', () => { A.hover = null; tip(null); draw(); });
+    canvas.addEventListener('pointerleave', (ev) => { if (ev.pointerType === 'touch') return; A.hover = null; tip(null); draw(); });
     canvas.addEventListener('wheel', (ev) => { ev.preventDefault(); const r = canvas.getBoundingClientRect(); zoomAt(ev.deltaY < 0 ? 1.18 : 1 / 1.18, ev.clientX - r.left, ev.clientY - r.top); }, { passive: false });
   }
 
@@ -617,7 +653,7 @@
   async function mount(el, opts = {}) {
     const vk = opts.embed ? A.planId : 'sb';   // Betrachter und eingebetteter Plan haben eigene Ansichten
     if (A.viewOf !== vk) { A.view = null; A.viewOf = vk; }
-    A.embed = !!opts.embed; A.entry = opts.entry || null;
+    A.embed = !!opts.embed; A.entry = opts.entry || null; A.tap = A.hover = null;
     shell(el);
     canvas = $a('#at-canvas'); ctx = canvas.getContext('2d');
     const msg = $a('#at-msg');
@@ -671,6 +707,8 @@
   });
 
   Object.assign(ACTIONS, {
+    'atlas-info-x': () => tap(null),
+    'atlas-info-do': () => { const n = A.nodes.get(A.tap); if (n) toggle(n); },
     'atlas-zoom': (a) => zoomAt(parseFloat(a.dataset.z)),
     'atlas-fit': () => { fit(); draw(); },
     'atlas-jump': (a) => { fit(A.trees.find((t) => t.id === a.dataset.tree)); draw(); },
@@ -690,7 +728,7 @@
         <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
         <button class="btn btn-primary" id="ap-save">${L('Speichern', 'Save')}</button></div>`, { small: true, onKey: (ev) => { if (ev.key === 'Enter') save(); } });
       const save = () => { p.name = $('#ap-name', m).value.trim() || p.name; closeModal(); persist(); bar(); };
-      $('#ap-save', m).onclick = save; $('#ap-name', m).select();
+      $('#ap-save', m).onclick = save; autoFocus($('#ap-name', m), true);
     },
     'atlas-share': () => { const c = code(plan()); navigator.clipboard.writeText(c).then(() => toast(L('Atlas-Code kopiert – schick ihn deinen Freunden.', 'Atlas code copied – send it to your friends.')), () => toast(c)); },
     'atlas-import': () => {
@@ -708,7 +746,7 @@
         Object.assign(cur, { tv: line, nodes: p.nodes, opts: p.opts, masters: p.masters, master: p.master }); if (!cur.master) delete cur.master;
         save(cur); closeModal(); A.view = null; refresh(); toast(L(`„${p.name}“ importiert`, `“${p.name}” imported`));
       };
-      $('#ap-code', m).focus();
+      autoFocus($('#ap-code', m));
     },
     'atlas-masters': () => openMasters(),
     'atlas-fill': () => {

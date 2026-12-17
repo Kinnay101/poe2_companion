@@ -1,8 +1,9 @@
 /* PoE2 Companion – Updates: neue Version von GitHub (Git-Tag) installieren.
    Server: GET /api/update[?refresh=1] → {current, latest, available, notes, page, dev, enabled, error?}
            POST /api/update/install → ersetzt die Programmdateien und startet den Server neu.
-   Gibt es eine neue Version: beim Öffnen der App ein kleines Fenster (einmal pro Fenster, ✕ = alte Version weiter benutzen),
-   danach ein Knopf „Update“ neben dem App-Namen oben links; Abschnitt „Updates“ in den Einstellungen. */
+   Gibt es eine neue Version: beim Öffnen der App ein kleines Fenster (einmal pro Fenster, X = alte Version weiter benutzen),
+   danach leuchtet oben rechts ein Knopf „Update“; Abschnitt „Updates“ in den Einstellungen.
+   Web-Version: static.js merkt an static/version.json, dass es eine neue gibt (WEB_UPDATE) → Knopf lädt neu. */
 (() => {
   let UP = null, busy = false;
   const num = (t) => String(t || '').replace(/^v/, '');   // „v1.0.1“ → „1.0.1“
@@ -84,19 +85,21 @@
   }
 
   ACTIONS['update-install'] = () => install();
-  ACTIONS['update-open'] = () => openDialog();
+  ACTIONS['update-open'] = () => { if (window.WEB_UPDATE) location.reload(); else openDialog(); };
   ACTIONS['update-notes'] = () => { closeModal(); setView({ type: 'changelog' }); };
   ACTIONS['update-check'] = async () => { await load(true); refreshSection(); render(); toast(statusText()); };
 
-  SETTINGS_SECTIONS.push({ pc: true, html: () => sectionHtml(), save: () => {} });
+  SETTINGS_SECTIONS.push({ tab: 'about', pc: true, html: () => sectionHtml(), save: () => {} });
 
-  BRAND_EXTRA.push(() => (UP?.available
-    ? `<button class="up-badge" data-action="update-open" title="${L(`Update auf Version ${esc(num(UP.latest))}`, `Update to version ${esc(num(UP.latest))}`)}" aria-label="Update">${icon('download')}</button>`
-    : ''));
+  TOPBAR.push(() => {
+    if (!UP?.available && !window.WEB_UPDATE) return '';
+    const t = window.WEB_UPDATE ? L('Neue Version laden', 'Load the new version') : L(`Update auf Version ${esc(num(UP.latest))}`, `Update to version ${esc(num(UP.latest))}`);
+    return `<button class="top-btn update" data-action="update-open" title="${t}" aria-label="${t}">${icon('download')}<span>Update</span></button>`;
+  });
 
   // Beim Öffnen: einmal pro Fenster (sessionStorage übersteht F5) das Update-Fenster zeigen.
   // Erst wenn die Daten geladen sind (Sprache) und kein anderes Fenster offen ist.
-  // Läuft die App länger, stündlich nachsehen – dann erscheint der Knopf neben dem Namen (das Fenster nur beim Öffnen)
+  // Läuft die App länger, stündlich nachsehen – dann erscheint der Knopf oben rechts (das Fenster nur beim Öffnen)
   setInterval(async () => {
     const was = UP?.available;
     const u = await load(false);

@@ -34,14 +34,20 @@
             CLOUD.cache.set(data, v);
             return ok({ version: v });
           }
-          await CLOUD.ready();
+          const c = await CLOUD.cache.get();   // null, solange niemand angemeldet ist
           try {
-            const row = await CLOUD.pull();
+            const pull = CLOUD.ready().then(() => CLOUD.pull());
+            let late = false;   // schwaches Netz: nach 5 s mit dem gemerkten Stand anfangen, der neue kommt danach von selbst
+            const row = !c ? await pull : await Promise.race([pull, new Promise((_, no) => setTimeout(() => {
+              if (document.body.classList.contains('logged-out')) return;   // Sitzung abgelaufen → auf die Anmeldung warten
+              late = true; no(new Error('timeout'));
+            }, 5000))]);
+            pull.then(() => { if (late) syncCheck(); }, () => {});
             CLOUD.cache.set(row?.data ?? null, row?.version ?? 0);
             return ok({ data: row?.data ?? null, version: row?.version ?? 0, file: L('Konto', 'Account') });
           } catch (err) {
-            const c = CLOUD.cache.get();   // offline → letzter Stand
-            if (c && !err.status) return ok({ ...c, file: 'offline' });
+            // offline oder Serverfehler (z. B. Supabase pausiert) → letzter Stand
+            if (c && ![401, 403].includes(err.status)) return ok({ ...c, file: 'offline' });
             throw err;
           }
         }
@@ -67,6 +73,7 @@
           return q.get('all') === '1' ? ok(r) : ok({ ...r, types: await marketTypes() });
         }
         case 'market': return ok(await CLOUD.proxy({ kind: 'market', league: q.get('league') || 'Standard', type: q.get('type') || 'Currency' }));
+        case 'market/history': return ok(await CLOUD.proxy({ kind: 'history', league: q.get('league') || 'Standard', type: q.get('type') || 'Currency', id: q.get('id') || '' }));
         case 'pob': return ok(await CLOUD.proxy({ kind: 'pob', url: q.get('url') || '' }));
         case 'oembed': {   // YouTube erlaubt den direkten Abruf
           try {
@@ -88,20 +95,53 @@
         default: return fail(404, L('Nur in der PC-Version', 'Only in the PC version'));
       }
     } catch (err) {
-      return fail(502, err.message || String(err));
+      const net = err instanceof TypeError && /fetch|network|load failed/i.test(err.message);   // je nach Browser anderer englischer Text
+      return fail(502, net ? L('Keine Verbindung zum Internet.', 'No internet connection.') : err.message || String(err));
     }
   };
 
-  // Handy: als App installierbar (manifest + Service Worker); neue Version → Hinweis „neu laden“
+  /* iPhone, App vom Startbildschirm: nach Querformat → Hochformat meldet iOS die Statusleiste manchmal mit Höhe 0 oder lässt das
+     Dokument verschoben stehen – die obere Leiste verschwindet dann unter der Uhrzeit. Deshalb nach jedem Drehen: zurückscrollen,
+     iOS neu messen lassen (viewport-Angabe kurz ändern) und notfalls die zuletzt im Hochformat gemessene Höhe nehmen (--sat). */
+  const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  const portrait = () => matchMedia('(orientation: portrait)').matches;
+  const measure = () => {
+    const el = document.createElement('div');
+    el.style.cssText = 'position:fixed;visibility:hidden;padding-top:env(safe-area-inset-top)';
+    document.documentElement.append(el);
+    const px = parseFloat(getComputedStyle(el).paddingTop) || 0;
+    el.remove();
+    return px;
+  };
+  let sat = 0;
+  const settle = () => {
+    window.scrollTo(0, 0); document.documentElement.scrollTop = 0; document.body.scrollTop = 0;
+    if (!standalone) return;
+    const px = measure();
+    if (portrait() && px) sat = px;
+    document.documentElement.style.setProperty('--sat', portrait() ? `${sat}px` : '0px');
+  };
+  const rotated = () => {
+    const vp = document.querySelector('meta[name=viewport]'), full = 'width=device-width, initial-scale=1, viewport-fit=cover';
+    settle();
+    setTimeout(() => { if (standalone) vp.content = full.replace('cover', 'auto'); }, 250);
+    setTimeout(() => { vp.content = full; settle(); }, 350);
+    setTimeout(settle, 900);
+  };
+  settle();
+  matchMedia('(orientation: portrait)').addEventListener('change', rotated);
+  window.addEventListener('focusout', () => setTimeout(() => { if (!/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) window.scrollTo(0, 0); }, 100));   // Tastatur zu → Verschiebung zurück
+
+  // Handy: als App installierbar (manifest + Service Worker); neue Version → Knopf „Update“ oben rechts (lädt neu)
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   let built = null;
   const checkVersion = async () => {
     try {
       const v = await (await file('static/version.json')).json();
       if (built == null) { built = v.built; return; }
-      if (v.built !== built && typeof toast === 'function') {
+      if (v.built !== built) {
         built = v.built;
-        toast(L('Neue Version verfügbar.', 'A new version is available.'), { label: L('Neu laden', 'Reload'), ms: 60000, fn: () => location.reload() });
+        window.WEB_UPDATE = true; renderTop();   // Knopf „Update“ oben rechts (update.js)
       }
     } catch { /* offline */ }
   };

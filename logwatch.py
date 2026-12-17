@@ -110,7 +110,7 @@ def find_client_txt():
 class LogWatcher:
     def __init__(self, data_file: Path, cache_dir: Path = None):
         self.data_file = data_file
-        host = re.sub(r"[^A-Za-z0-9_-]", "_", HOSTNAME)
+        host = self.host = re.sub(r"[^A-Za-z0-9_-]", "_", HOSTNAME)
         self.chars_file = (cache_dir / f"logchars-{host}.json") if cache_dir else None
         self.lock = threading.Lock()
         self.path = None
@@ -122,6 +122,7 @@ class LogWatcher:
         self.buf = b""
         self.state = {}
         self.chars = {}
+        self._foreign = {}        # Cache-Dateien anderer Rechner: Name → (Änderungszeit, Zusammenfassung)
         self._pending_area = None
         self._reset_state()
         self._reload = threading.Event()
@@ -153,9 +154,9 @@ class LogWatcher:
     # Pro Charakter (dauerhaft in cache/logchars-<Rechner>.json, weil vom Log nur das Ende gelesen wird):
     # cls, level, levels {Level: ts}, deaths {ts}, acts {Akt: ts erstes Betreten}, done (ts Endgame), segs [[von, bis]] Spielzeit.
     # Alles so zusammengeführt, dass mehrfaches Einlesen derselben Zeilen nichts verdoppelt.
-    def _load_chars(self):
+    def _load_chars(self, file=None):
         try:
-            raw = json.loads(self.chars_file.read_text(encoding="utf-8"))
+            raw = json.loads((file or self.chars_file).read_text(encoding="utf-8"))
             if raw.get("version") != CHARS_VERSION:
                 return {}, set()
             chars = raw.get("chars") or {}
@@ -171,6 +172,10 @@ class LogWatcher:
             return
         with self.lock:
             out = {n: {**c, "deaths": sorted(c["deaths"])} for n, c in self.chars.items() if n not in self.others}
+            if self._seg and self._seg[0] in out:   # laufenden Abschnitt mitschreiben (andere Rechner lesen diese Datei)
+                segs = [list(x) for x in out[self._seg[0]]["segs"]]
+                _add_seg(segs, self._seg[2], self._seg[3])
+                out[self._seg[0]]["segs"] = segs
             others = sorted(self.others)
             self._dirty = False
         try:
@@ -452,35 +457,59 @@ class LogWatcher:
     def characters(self):
         """Zusammenfassung pro Charakter: Spielzeit, Tode, Level, Akte (Start, Ende, Spielzeit, Tode, Level von–bis)."""
         with self.lock:
-            out = []
-            for name, c in self.chars.items():
-                if name in self.others:
-                    continue
-                segs = [list(s) for s in c["segs"]]
-                if self._seg and self._seg[0] == name:
-                    _add_seg(segs, self._seg[2], self._seg[3])
-                play = lambda a, b: sum(max(0.0, min(b, y) - max(a, x)) for x, y in segs)
-                lvls = sorted((_ep(t), int(lv)) for lv, t in c["levels"].items())
-                lv_at = lambda e: max([lv for t, lv in lvls if t <= e], default=1)
-                deaths = sorted(_ep(t) for t in c["deaths"])
-                last = segs[-1][1] if segs else (lvls[-1][0] if lvls else 0)
-                acts = sorted(c["acts"].items(), key=lambda kv: int(kv[0]))
-                rows = []
-                for i, (n, t) in enumerate(acts):
-                    a = _ep(t)
-                    end = acts[i + 1][1] if i + 1 < len(acts) else c.get("done")
-                    b = _ep(end) if end else max(last, a)
-                    rows.append({"act": int(n), "start": t, "end": end, "played": round(play(a, b)),
-                                 "deaths": sum(1 for d in deaths if a <= d < b), "lv": [lv_at(a), lv_at(b)]})
-                starts = ([segs[0][0]] if segs else []) + ([lvls[0][0]] if lvls else [])
-                first = min(starts) if starts else 0
-                out.append({"name": name, "cls": c.get("cls"), "level": c.get("level"), "deaths": len(deaths),
-                            "played": round(sum(y - x for x, y in segs)), "first": _iso(first) if first else None,
-                            "last": _iso(last) if last else None, "done": c.get("done"), "acts": rows,
-                            "levels": sorted([t, int(lv)] for lv, t in c["levels"].items()),
-                            "campaign": round(play(_ep(acts[0][1]), _ep(c["done"]))) if acts and c.get("done") else None})
-            out.sort(key=lambda x: x["last"] or "", reverse=True)
+            return self._summary(self.chars, self.others, self._seg)
+
+    def other_hosts(self):
+        """Charaktere anderer Rechner, deren Cache-Datei hier liegt (Projektordner in OneDrive) → {Rechner: [Charakter …]}."""
+        out = {}
+        if not self.chars_file:
             return out
+        for f in sorted(self.chars_file.parent.glob("logchars-*.json")):
+            if f.name == self.chars_file.name:
+                continue
+            try:
+                stamp = f.stat().st_mtime_ns
+            except OSError:
+                continue
+            hit = self._foreign.get(f.name)
+            if not hit or hit[0] != stamp:
+                with self.lock:   # _ep() merkt sich die letzte Umrechnung, der Log-Thread benutzt sie auch
+                    hit = self._foreign[f.name] = (stamp, self._summary(*self._load_chars(f)))
+            if hit[1]:
+                out[f.stem[len("logchars-"):]] = hit[1]
+        return out
+
+    @staticmethod
+    def _summary(chars, others, seg=None):
+        out = []
+        for name, c in chars.items():
+            if name in others:
+                continue
+            segs = [list(s) for s in c["segs"]]
+            if seg and seg[0] == name:
+                _add_seg(segs, seg[2], seg[3])
+            play = lambda a, b: sum(max(0.0, min(b, y) - max(a, x)) for x, y in segs)
+            lvls = sorted((_ep(t), int(lv)) for lv, t in c["levels"].items())
+            lv_at = lambda e: max([lv for t, lv in lvls if t <= e], default=1)
+            deaths = sorted(_ep(t) for t in c["deaths"])
+            last = max([segs[-1][1]] if segs else [0], [lvls[-1][0]] if lvls else [0])[0]
+            acts = sorted(c["acts"].items(), key=lambda kv: int(kv[0]))
+            rows = []
+            for i, (n, t) in enumerate(acts):
+                a = _ep(t)
+                end = acts[i + 1][1] if i + 1 < len(acts) else c.get("done")
+                b = _ep(end) if end else max(last, a)
+                rows.append({"act": int(n), "start": t, "end": end, "played": round(play(a, b)),
+                             "deaths": sum(1 for d in deaths if a <= d < b), "lv": [lv_at(a), lv_at(b)]})
+            starts = ([segs[0][0]] if segs else []) + ([lvls[0][0]] if lvls else [])
+            first = min(starts) if starts else 0
+            out.append({"name": name, "cls": c.get("cls"), "level": c.get("level"), "deaths": len(deaths),
+                        "played": round(sum(y - x for x, y in segs)), "first": _iso(first) if first else None,
+                        "last": _iso(last) if last else None, "done": c.get("done"), "acts": rows,
+                        "levels": sorted([t, int(lv)] for lv, t in c["levels"].items()),
+                        "campaign": round(play(_ep(acts[0][1]), _ep(c["done"]))) if acts and c.get("done") else None})
+        out.sort(key=lambda x: x["last"] or "", reverse=True)
+        return out
 
     # ------------------------------------------------------------- API ----
     def snapshot(self, since: int):

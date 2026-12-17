@@ -112,7 +112,7 @@
   };
 
   SETTINGS_SECTIONS.push({
-    pc: true,
+    tab: 'data', pc: true,
     html: () => `<div class="field"><span>${L('Datencheck', 'Data check')}</span>
       <div><button class="btn btn-sm" data-action="datacheck-run">${L('Datenquellen prüfen', 'Check data sources')}</button></div>
       <small>${L('Zeigt, wie aktuell Skill Tree, Items, Atlas, Crafting-Mods und Preise sind – und was nach einem Patch neu ist und in der App noch fehlt (neue Item-Klassen, Mod-Pools, Atlas-Bereiche).',

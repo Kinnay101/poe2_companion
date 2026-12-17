@@ -29,6 +29,14 @@ import version  # noqa: E402
 TREE_LINES = 3   # so viele Baum-Linien (Ligen) kommen in die Web-Version
 
 
+def stamp(page: Path, built: int) -> None:
+    """Skripte und CSS bekommen „?v=<Zeit>“: sonst nimmt der Browser nach einem Update noch bis zu 10 Min. die alten Dateien."""
+    html, n = re.subn(r'((?:src|href)="[^":?]+\.(?:js|css))"', rf'\1?v={built}"', page.read_text(encoding="utf-8"))
+    if not n:
+        sys.exit("index.html: keine Skripte gefunden")
+    page.write_text(html, encoding="utf-8")
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -111,10 +119,13 @@ def main():
         print("Crafting:", ok, "Seiten")
 
     (st / "market_types.json").write_text(json.dumps(market.types()), encoding="utf-8")
-    (st / "version.json").write_text(json.dumps({"current": version.VERSION, "built": int(time.time())}), encoding="utf-8")
+    built = int(time.time())
+    (st / "version.json").write_text(json.dumps({"current": version.VERSION, "built": built}), encoding="utf-8")
+    stamp(out / "index.html", built)
     from tools.install_shortcut import _png   # App-Symbol fürs Handy (Startbildschirm)
     for size in (192, 512):
         (out / f"icon-{size}.png").write_bytes(_png(size))
+    (out / "icon-maskable-512.png").write_bytes(_png(512, full=True))
     (out / ".nojekyll").write_text("", encoding="utf-8")
     print("Fertig:", out)
 

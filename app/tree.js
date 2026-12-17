@@ -10,7 +10,6 @@ const TREE = {
   follow: false,           // Level live aus dem Spielprotokoll übernehmen
   sideTab: 'plan',
   embed: false,            // in der Build-Seite eingebettet: ohne Plan-Auswahl, Plan = dieser Build
-  edit: false,             // nur im Bearbeiten-Modus lassen sich Knoten/Klasse ändern (sonst nur ansehen)
   upto: null, uptoId: null, // Notable-Reihenfolge: beim Zeigen nur die Knoten bis zu diesem Notable als geskillt
   // Baum-Versionen: jede Linie (z. B. „0.5“, „1.0“ = eine Liga/Spielversion) hat eigene Daten. Builds behalten ihre Linie (p.tv).
   lines: {},               // Linie → {data, nodes, adj, edges, sid, sprites, art, adapted}
@@ -24,7 +23,15 @@ const planLine = (p) => p?.tv || LEGACY_LINE;
 const treeAsset = (name, line = TREE.line) => `tree-assets/${line ? line + '/' : ''}${name}`;
 const lineLabel = (line) => line || '';   // nur die Linie („1.0“, „0.5“) – die Export-Namen („0.5.5h“, „1.0.0 preview“) verwirren
 const QUEST_MAX = 24;      // zusätzliche Passivpunkte aus der Kampagne (123 = 99 Level + 24)
-const WS_COLOR = { 1: '#e0645f', 2: '#5b8def' };
+const WS_COLOR = { 1: '#e0645f', 2: '#57c28d' };   // wie im Spiel: Set 1 rot, Set 2 grün
+/* Waffenset-Punkte: p.ws[id] = 1|2. Jedes Set hat bis zu 24 (Questpunkte, wsMax()); ein Punkt gilt in beiden Sets zugleich,
+   kostet also nur einmal: Punkte = normale + das größere der beiden Sets. Von einem Set-Weg geht es nur im selben Set weiter. */
+const MISS_COLOR = '#6cb6ff';   // Guide: „fehlt dir noch“ (was der eigene Build schon hat, ist abgedunkelt)
+const WS_POINTS = 24;
+const wsOf = (p, id) => p.ws?.[id] || 0;
+const canStep = (p, from, to) => !wsOf(p, from) || wsOf(p, from) === wsOf(p, to);
+/** 24 + Aszendenz-Knoten wie „100 Passive Skill Points become Weapon Set Skill Points“ */
+const wsMax = (p) => WS_POINTS + p.nodes.reduce((n, id) => { const x = TREE.nodes?.get(id); return n + (x?.a ? +(x.s.join('\n').match(/(\d+) Passive Skill Points become Weapon Set/)?.[1] || 0) : 0); }, 0);
 // Juwelen-Radien in Baum-Einheiten (Path of Building: 1000/1150/1300/1500 × 1.2)
 const JEWEL_RADII = [[1200, 'S'], [1380, 'M'], [1560, 'L'], [1800, 'XL']];
 const KIND_R = { normal: 26, notable: 40, keystone: 56, jewel: 34, start: 70, ascStart: 44 };
@@ -69,7 +76,7 @@ async function fetchLine(line, refresh = false) {
 function useLine(line) {
   const b = TREE.lines[line];
   if (!b) return false;
-  if (TREE.line !== line) { TREE.view = null; TREE.hover = null; }
+  if (TREE.line !== line) { TREE.view = null; TREE.hover = null; TREE.tap = null; }
   Object.assign(TREE, { line, data: b.data, nodes: b.nodes, adj: b.adj, edges: b.edges, sid: b.sid, sprites: b.sprites, art: b.art });
   if (!b.adapted) { b.adapted = true; adaptPlans(); }
   return true;
@@ -217,10 +224,10 @@ function sandbox() {
 }
 /** Änderung speichern: Build → companion.json, freier Betrachter → nur localStorage */
 function savePlan(p) {
-  if (p === TREE.sb) { localStorage.setItem('poe2c-treeview', JSON.stringify({ cls: p.cls, asc: p.asc, nodes: p.nodes, tv: p.tv })); return; }
+  if (p === TREE.sb) { localStorage.setItem('poe2c-treeview', JSON.stringify({ cls: p.cls, asc: p.asc, nodes: p.nodes, tv: p.tv, ws: p.ws })); return; }
   p.updated = now(); persist();
 }
-const canEdit = () => !TREE.embed || TREE.edit;   // Betrachter: immer; Build: nur im Bearbeiten-Modus
+const canEdit = () => !TREE.embed || BUILDS.edit === TREE.planId;   // Betrachter: immer; Build: nur nach „Charakter bearbeiten“ (builds.js)
 const planData = (p) => (TREE.lines[planLine(p)] || TREE).data;
 const planClass = (p) => { const d = planData(p); return d.classes.find((c) => c.idx === p.cls) || d.classes[0]; };
 function roots(p) {
@@ -230,16 +237,20 @@ function roots(p) {
 }
 const visible = (n, p) => !n.a || n.a === p.asc;
 
-function shortestPath(p, target) {
+/** set: 0 = normale Punkte, 1/2 = Punkte dieses Waffensets */
+function shortestPath(p, target, set = canEdit() ? TREE.wsMode : 0) {
   const { start, asc } = roots(p);
   const alloc = new Set(p.nodes);
   const t = TREE.nodes.get(target);
   if (!t || alloc.has(target) || target === start || target === asc || t.k === 'start' || t.k === 'ascStart') return null;
   const isAsc = !!t.a;
+  if (isAsc) set = 0;
+  const free = (n) => !set || (n.k !== 'keystone' && n.k !== 'jewel');   // geht im Spiel nicht mit Waffenset-Punkten
+  if (!free(t)) return null;
   const queue = [], prev = new Map();
   for (const id of [...alloc, isAsc ? asc : start]) {
     const n = TREE.nodes.get(id);
-    if (id && n && !!n.a === isAsc) { queue.push(id); prev.set(id, null); }
+    if (id && n && !!n.a === isAsc && (!wsOf(p, id) || wsOf(p, id) === set)) { queue.push(id); prev.set(id, null); }
   }
   while (queue.length) {
     const cur = queue.shift();
@@ -247,7 +258,7 @@ function shortestPath(p, target) {
     for (const nb of TREE.adj.get(cur)) {
       if (prev.has(nb)) continue;
       const n = TREE.nodes.get(nb);
-      if (!visible(n, p) || n.k === 'start' || (n.k === 'ascStart' && nb !== asc)) continue;
+      if (!visible(n, p) || n.k === 'start' || (n.k === 'ascStart' && nb !== asc) || alloc.has(nb) || !free(n)) continue;   // alloc: gehört dem anderen Set
       prev.set(nb, cur); queue.push(nb);
     }
   }
@@ -265,7 +276,7 @@ function connectOrder(p) {
   for (let found = true; rest.length && found;) {
     found = false;
     for (let i = 0; i < rest.length; i++) {
-      if ([...(TREE.adj.get(rest[i]) || [])].some((nb) => placed.has(nb))) {
+      if ([...(TREE.adj.get(rest[i]) || [])].some((nb) => placed.has(nb) && canStep(p, nb, rest[i]))) {
         placed.add(rest[i]); out.push(...rest.splice(i, 1)); found = true; break;
       }
     }
@@ -317,7 +328,7 @@ function levelOrder(p) {
     while (q.length && !target) {
       const c = q.shift();
       for (const nb of TREE.adj.get(c) || []) {
-        if (!set.has(nb) || prev.has(nb)) continue;
+        if (!set.has(nb) || prev.has(nb) || !canStep(p, c, nb)) continue;
         prev.set(nb, c); first ||= nb;
         if (big(nb)) { target = nb; break; }
         q.push(nb);
@@ -337,7 +348,7 @@ function levelOrder(p) {
 function adaptPlan(p) {
   const before = p.nodes.length, cls = p.cls, asc = p.asc;
   if (!TREE.data.classes.some((c) => c.idx === p.cls)) p.cls = TREE.data.classes[0].idx;
-  if (!planClass(p).asc.some((a) => a.id === p.asc)) p.asc = planClass(p).asc[0]?.id || null;
+  if (p.asc && !planClass(p).asc.some((a) => a.id === p.asc)) p.asc = planClass(p).asc[0]?.id || null;
   p.nodes = p.nodes.filter((id) => TREE.nodes.has(id));
   const removed = before - p.nodes.length;
   for (const k of ['lv', 'ws', 'notes']) if (p[k]) for (const id of Object.keys(p[k])) if (!TREE.nodes.has(id)) delete p[k][id];
@@ -377,10 +388,11 @@ function prune(p) {
   while (queue.length) {
     const cur = queue.shift();
     for (const nb of TREE.adj.get(cur) || []) {
-      if (alloc.has(nb) && !keep.has(nb)) { keep.add(nb); queue.push(nb); }
+      if (alloc.has(nb) && !keep.has(nb) && canStep(p, cur, nb)) { keep.add(nb); queue.push(nb); }
     }
   }
   p.nodes = p.nodes.filter((id) => keep.has(id) && visible(TREE.nodes.get(id), p));
+  if (p.ws) { for (const id of Object.keys(p.ws)) if (!keep.has(id)) delete p.ws[id]; if (!Object.keys(p.ws).length) delete p.ws; }
 }
 
 /* ------------------------------------------------------------ Level-Ansicht */
@@ -390,17 +402,18 @@ const inIv = (ivs, L) => !ivs || ivs.some(([a, b]) => L >= a && L <= b);
 
 /**
  * Was ist bei Level L geskillt? Reihenfolge im Plan = Reihenfolge beim Skillen.
- * Punkte im Hauptbaum: Level − 1 + Questpunkte. Aszendenz und Waffenset-Punkte zählen extra.
+ * Punkte im Hauptbaum: Level − 1 + Questpunkte. Aszendenz zählt extra; Waffenset-Punkte sind die Questpunkte (beide Sets teilen sie sich).
  */
 function levelState(p) {
   const st = { alloc: new Set(), later: new Set(), next: [], used: 0, total: 0, avail: null };
   const due = [], upcoming = [];
   if (TREE.level == null) {
     for (const id of p.nodes) st.alloc.add(id);
-    st.used = st.total = points(p).main;
+    st.used = st.total = points(p).total;
     return st;
   }
-  const L = TREE.level;
+  const L = TREE.level, cost = (c) => c[0] + Math.max(c[1], c[2]), all = [0, 0, 0];
+  let used = [0, 0, 0];
   st.avail = Math.max(0, L - 1) + (D.settings.treeQuest || 0);
   for (const id of p.nodes) {
     const n = TREE.nodes.get(id);
@@ -411,11 +424,14 @@ function levelState(p) {
       if (from < Infinity) { st.later.add(id); if (!n.a) upcoming.push([from, id]); }   // kommt erst später dazu
       continue;                                          // sonst: schon wieder umgeskillt
     }
-    if (n.a || p.ws?.[id]) { st.alloc.add(id); continue; }
-    st.total++;
-    if (st.used < st.avail) { st.alloc.add(id); st.used++; }
+    if (n.a) { st.alloc.add(id); continue; }
+    const w = wsOf(p, id), next = [...used];
+    all[w]++; next[w]++;
+    const linked = !w || !due.length || [...TREE.adj.get(id)].some((nb) => st.alloc.has(nb) && canStep(p, nb, id));   // Set 2 ist „gratis“, hängt aber evtl. an einem Knoten, der noch fehlt
+    if (cost(next) <= st.avail && linked) { st.alloc.add(id); used = next; }
     else { due.push(id); st.later.add(id); }
   }
+  st.used = cost(used); st.total = cost(all);
   // Als Nächstes: erst was jetzt fällig ist, dann was mit den nächsten Leveln dazukommt
   st.next = [...due, ...upcoming.sort((a, b) => a[0] - b[0]).map(([, id]) => id)].slice(0, 3);
   return st;
@@ -435,9 +451,10 @@ setInterval(() => {
 
 function points(p) {
   let main = 0, asc = 0;
+  const ws = [0, 0, 0];
   const nodes = (TREE.lines[planLine(p)] || TREE).nodes;
-  for (const id of p.nodes) { if (nodes?.get(id)?.a) asc++; else main++; }
-  return { main, asc };
+  for (const id of p.nodes) { if (nodes?.get(id)?.a) asc++; else if (wsOf(p, id)) ws[wsOf(p, id)]++; else main++; }
+  return { main, asc, ws, total: main + Math.max(ws[1], ws[2]) };
 }
 
 /* ------------------------------------------------------------ Seite */
@@ -448,6 +465,7 @@ function treeShell(el) {
       <canvas id="tree-canvas"></canvas>
       <div class="tree-tip" id="tree-tip" hidden></div>
       <div class="tree-msg" id="tree-msg"></div>
+      <div class="at-tools tree-ws" id="tree-ws" hidden></div>
       <aside class="tree-side" id="tree-side"></aside>
       <div class="tree-zoom">
         <button class="icon-btn" data-action="tree-zoom" data-z="1.4" title="${L('Hineinzoomen', 'Zoom in')}">${icon('plus')}</button>
@@ -483,7 +501,7 @@ function treePrio() {
   const main = pick(false), asc = pick(true);
   el.hidden = !main.length && !asc.length;
   if (el.hidden) return;
-  const btn = (n) => `<button class="tp-node k-${n.k}" data-action="tree-goto" data-id="${n.id}" data-prio="${n.id}">${nodeIconURL(n) ? `<img src="${nodeIconURL(n)}" alt="">` : `<span>${esc((n.n || '?')[0])}</span>`}</button>`;
+  const btn = (n) => `<button class="tp-node k-${n.k} ${TREE.own ? (TREE.own.has(n.id) ? 'have' : 'miss') : ''} ${wsOf(p, n.id) ? `ws${wsOf(p, n.id)}` : ''}" data-action="tree-goto" data-id="${n.id}" data-prio="${n.id}" aria-label="${esc(n.n || '')}${TREE.own && !TREE.own.has(n.id) ? ` (${L('fehlt dir noch', 'still missing')})` : ''}">${nodeIconURL(n) ? `<img src="${nodeIconURL(n)}" alt="">` : `<span>${esc((n.n || '?')[0])}</span>`}</button>`;
   el.innerHTML = `${main.length ? `<span class="tp-label">${L('Notable-Reihenfolge', 'Notable priority')}</span><div class="tp-list">${main.map(btn).join('')}</div>` : ''}
     ${asc.length ? `<span class="tp-label">${L('Aszendenz', 'Ascendancy')}</span><div class="tp-list">${asc.map(btn).join('')}</div>` : ''}`;
 }
@@ -494,7 +512,7 @@ function prioTip(btn) {
   if (!tip) { tip = document.createElement('div'); tip.id = 'tp-tip'; tip.className = 'tp-tip'; document.body.appendChild(tip); }
   const n = TREE.nodes.get(btn.dataset.prio), p = currentPlan();
   const list = p.nodes.filter((id) => { const x = TREE.nodes.get(id); return x && (x.k === 'notable' || x.k === 'keystone') && !!x.a === !!n.a; });
-  tip.innerHTML = `<div class="tp-tip-h"><span>◇</span><b>${list.indexOf(n.id) + 1}. ${esc(n.n)}</b><span>◇</span></div>
+  tip.innerHTML = `<div class="tp-tip-h"><i></i><b>${list.indexOf(n.id) + 1}. ${esc(n.n)}</b><i></i></div>
     <div class="tp-tip-s">${n.s.map((x) => esc(x).replace(/\n/g, '<br>')).join('<br>')}</div>
     <div class="tp-tip-f">${L(`Punkt ${p.nodes.indexOf(n.id) + 1} von ${p.nodes.length} im Plan · Klick: im Baum zeigen`, `Point ${p.nodes.indexOf(n.id) + 1} of ${p.nodes.length} in the plan · click: show in tree`)}</div>`;
   tip.hidden = false;
@@ -506,14 +524,14 @@ function prioTip(btn) {
 function bindPrio() {
   const el = $('#tree-prio');
   if (!el) return;
-  el.addEventListener('mouseover', (ev) => {
+  el.addEventListener('pointerover', (ev) => {
     const b = ev.target.closest('[data-prio]');
-    if (!b) return;
+    if (!b || ev.pointerType === 'touch') return;   // Finger: Info-Feld (tree-goto)
     const p = currentPlan();
     TREE.upto = p.nodes.indexOf(b.dataset.prio) + 1; TREE.uptoId = b.dataset.prio;
     prioTip(b); draw();
   });
-  el.addEventListener('mouseleave', () => { TREE.upto = TREE.uptoId = null; prioTip(null); draw(); });
+  el.addEventListener('pointerleave', (ev) => { if (ev.pointerType === 'touch') return; TREE.upto = TREE.uptoId = null; prioTip(null); draw(); });
 }
 
 function treeBar() {
@@ -526,17 +544,18 @@ function treeBar() {
 `}
     <div class="tb-group">${TREE.embed ? '' : `<select class="select" data-change="tree-line" title="${L('Baum-Version (Liga)', 'Tree version (league)')}">${lines.map((v) => `<option value="${esc(v.line)}" ${v.line === TREE.line ? 'selected' : ''} title="${esc(v.label || '')}">${L('Baum', 'Tree')} ${esc(v.line)}</option>`).join('')}</select>`}${canEdit() ? `
       <select class="select" data-change="tree-class">${TREE.data.classes.map((c) => `<option value="${c.idx}" ${c.idx === p.cls ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
-      <select class="select" data-change="tree-asc">${cls.asc.map((a) => `<option value="${a.id}" ${a.id === p.asc ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`
-      : `<span class="tb-class">${esc(cls.name)} · <b>${esc(cls.asc.find((a) => a.id === p.asc)?.name || '')}</b></span>`}
+      <select class="select" data-change="tree-asc">${p.asc ? '' : `<option value="">${L('– keine –', '– none –')}</option>`}${cls.asc.map((a) => `<option value="${a.id}" ${a.id === p.asc ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`
+      : `<span class="tb-class">${esc(cls.name)}${p.asc ? ` · <b>${esc(cls.asc.find((a) => a.id === p.asc)?.name || '')}</b>` : ''}</span>`}
     </div>
     <label class="search tree-search">${icon('search')}<input id="tree-search" placeholder="${L('Knoten suchen …', 'Search nodes …')}" value="${esc(TREE.search)}" spellcheck="false">
       <span class="muted small" id="tree-count">${TREE.search.length > 1 ? TREE.results.length : ''}</span></label>
     <div class="tb-points">${TREE.level != null
       ? `${L('Level', 'Level')} <b>${TREE.level}</b> · <b>${st.used}</b>/${st.total} ${L('Punkte', 'points')}`
-      : `<b>${pts.main}</b> ${L('Punkte', 'points')}`} · <b>${pts.asc}</b>/${ASC_POINTS} ${L('Aszendenz', 'Ascendancy')}</div>
+      : `<b>${pts.total}</b> ${L('Punkte', 'points')}`} · <b>${pts.asc}</b>/${ASC_POINTS} <span class="tb-w">${L('Aszendenz', 'Ascendancy')}</span></div>
     ${canEdit() ? `<button class="icon-btn" data-action="tree-reset" title="${L('Zurücksetzen', 'Reset')}">${icon('refresh')}</button>` : ''}
-    ${TREE.embed ? `<button class="btn btn-sm ${TREE.edit ? 'btn-primary' : ''}" data-action="tree-edit" title="${TREE.edit ? L('Bearbeiten beenden', 'Stop editing') : L('Knoten, Klasse und Aszendenz ändern', 'Change nodes, class and ascendancy')}">${TREE.edit ? `${icon('check')}${L('Fertig', 'Done')}` : `${icon('edit')}${L('Bearbeiten', 'Edit')}`}</button>` : ''}
-    <button class="icon-btn ${TREE.side ? 'on' : ''}" data-action="tree-side" title="${L('Seitenleiste', 'Sidebar')}">${icon('sidebar')}</button>`;
+    ${TREE.own ? `<span class="gd-legend"><i></i>${L('fehlt dir noch', 'still missing')}: <b>${p.nodes.filter((id) => !TREE.own.has(id) && TREE.nodes.has(id)).length}</b></span>` : TREE.embed ? `<button class="btn btn-sm ${canEdit() ? 'btn-primary' : ''}" data-action="build-editmode" title="${canEdit() ? L('Bearbeiten beenden', 'Stop editing') : L('Knoten, Klasse und Aszendenz ändern', 'Change nodes, class and ascendancy')}">${canEdit() ? `${icon('check')}${L('Fertig', 'Done')}` : `${icon('edit')}${L('Bearbeiten', 'Edit')}`}</button>` : ''}
+    <button class="icon-btn ${TREE.side ? 'on' : ''}" data-action="tree-side" title="${L('Seitenleiste', 'Sidebar')}">${icon('sidebar')}</button>${TREE.embed ? fullBtn() : ''}`;
+  bar.classList.toggle('editing', TREE.embed && canEdit());
   const input = $('#tree-search', bar);
   input.addEventListener('input', () => { TREE.search = input.value; runSearch(); });
   input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); nextResult(ev.shiftKey ? -1 : 1); } });
@@ -621,7 +640,7 @@ function sidePlan(p, st) {
   const on = TREE.level != null;
   return `
     ${m.author || m.link || m.desc ? `<div class="ts-meta">${m.author ? `<div>${L('Von', 'By')} <b>${esc(m.author)}</b></div>` : ''}
-      ${m.link ? `<a href="${esc(m.link)}" target="_blank" rel="noopener">${esc(m.link.replace(/^https?:\/\/(www\.)?/, '').slice(0, 48))}</a>` : ''}
+      ${webLink(m.link) ? `<a href="${esc(webLink(m.link))}" target="_blank" rel="noopener">${esc(m.link.replace(/^https?:\/\/(www\.)?/, '').slice(0, 48))}</a>` : ''}
       ${m.desc ? `<p class="muted small">${esc(m.desc)}</p>` : ''}</div>` : ''}
     <h4>${L('Level-Ansicht', 'Level view')}</h4>
     <div class="ts-level">
@@ -636,16 +655,20 @@ function sidePlan(p, st) {
         : `<p class="muted small">${L('Der Plan ist für dieses Level komplett.', 'The plan is complete for this level.')}</p>`}` : ''}
     ${p.gear && Object.keys(p.gear).length ? `<h4>${L('Ausrüstung', 'Equipment')} <a href="#" class="ts-more" data-action="${TREE.embed ? 'build-tab' : 'tree-tobuild'}" data-tab="gear">${L('ansehen', 'view')}</a></h4>${Object.entries(p.gear).filter(([, it]) => !on || inIv(it.lv, TREE.level)).map(([k, it]) => `<div class="ts-slot"><b>${esc(slotLabel(k))}</b>${it.name || it.base ? ` – <span class="r-${it.rarity}">${esc(it.name || it.base)}</span>` : ''}${lvText(it.lv)}${it.note ? `<div class="muted small">${esc(it.note)}</div>` : ''}</div>`).join('')}` : ''}
     </div>${!p.nodes.length ? `<p class="muted small">${TREE.embed
-      ? L('Klicke auf „Bearbeiten“ und dann auf Knoten, um sie zu skillen – der kürzeste Weg wird automatisch mitgenommen. Erneuter Klick entfernt sie wieder.', 'Click “Edit”, then click nodes to allocate them – the shortest path is added automatically. Click again to remove.')
-      : L('Zum Ausprobieren: Klasse wählen und auf Knoten klicken – der kürzeste Weg wird mitgenommen. Wird nicht als Build gespeichert; Builds legst du auf der Seite „Builds“ an.', 'To try things out: pick a class and click nodes – the shortest path is added. Not saved as a build; create builds on the “Builds” page.')}</p>` : ''}`;
+      ? isTouch() ? L('Tippe auf „Bearbeiten“, dann auf einen Knoten und auf „Skillen“ – der kürzeste Weg wird automatisch mitgenommen.', 'Tap “Edit”, then a node and “Allocate” – the shortest path is added automatically.')
+        : L('Klicke auf „Bearbeiten“ und dann auf Knoten, um sie zu skillen – der kürzeste Weg wird automatisch mitgenommen. Erneuter Klick entfernt sie wieder.', 'Click “Edit”, then click nodes to allocate them – the shortest path is added automatically. Click again to remove.')
+      : L('Zum Ausprobieren: Klasse wählen und auf Knoten klicken – der kürzeste Weg wird mitgenommen. Wird nicht als Build gespeichert; Builds legst du auf der Seite „Builds & Guides“ an.', 'To try things out: pick a class and click nodes – the shortest path is added. Not saved as a build; create builds on the “Builds & Guides” page.')}</p>` : ''}`;
 }
 
 function sideStats(p, st) {
-  const { keystones, notables, lines } = statSummary([...st.alloc]);
-  if (!keystones.length && !notables.length && !lines.length) return `<p class="muted small">${L('Noch nichts geskillt.', 'Nothing allocated yet.')}</p>`;
+  const ids = [...st.alloc], only = canEdit() ? 0 : TREE.wsMode;
+  const sets = only ? [] : [1, 2].map((k) => [k, statSummary(ids.filter((id) => wsOf(p, id) === k))]).filter(([, s]) => s.notables.length || s.lines.length);   // Sets nie zusammenzählen: aktiv ist immer nur eins
+  const { keystones, notables, lines } = statSummary(ids.filter((id) => !wsOf(p, id) || wsOf(p, id) === only));
+  if (!keystones.length && !notables.length && !lines.length && !sets.length) return `<p class="muted small">${L('Noch nichts geskillt.', 'Nothing allocated yet.')}</p>`;
   return `${keystones.length ? `<h4>Keystones</h4>${keystones.map((n) => `<div class="ts-key">${esc(n.n)}</div>`).join('')}` : ''}
     ${notables.length ? `<h4>Notables (${notables.length})</h4><div class="ts-notables">${notables.map((n) => `<span>${esc(n.n)}</span>`).join('')}</div>` : ''}
-    ${lines.length ? `<h4>${L('Werte', 'Stats')}</h4>${lines.map((l) => `<div class="ts-line">${esc(l.text)}${l.count > 1 ? ` <span class="muted">×${l.count}</span>` : ''}</div>`).join('')}` : ''}`;
+    ${lines.length ? `<h4>${L('Werte', 'Stats')}</h4>${lines.map((l) => `<div class="ts-line">${esc(l.text)}${l.count > 1 ? ` <span class="muted">×${l.count}</span>` : ''}</div>`).join('')}` : ''}
+    ${sets.map(([k, s]) => `<h4><i class="ws-dot ws${k}"></i>${L('Nur mit Waffenset', 'Only with weapon set')} ${k}</h4>${s.notables.length ? `<div class="ts-notables">${s.notables.map((n) => `<span>${esc(n.n)}</span>`).join('')}</div>` : ''}${s.lines.map((l) => `<div class="ts-line">${esc(l.text)}${l.count > 1 ? ` <span class="muted">×${l.count}</span>` : ''}</div>`).join('')}`).join('')}`;
 }
 
 function sideGems(p) {
@@ -669,7 +692,20 @@ function gemName(id) {
 }
 
 
-function refreshTreeUI() { treeBar(); treeSide(); treePrio(); draw(); }
+/** Waffensets oben links im Baum: beim Bearbeiten = womit wird geskillt, sonst = welches Set wird gezeigt */
+function treeSets() {
+  const el = $('#tree-ws');
+  if (!el || !TREE.nodes) return;
+  const p = currentPlan(), { main, ws } = points(p), edit = canEdit(), max = wsMax(p);
+  el.hidden = !edit && !ws[1] && !ws[2];
+  if (el.hidden) { TREE.wsMode = 0; return; }
+  const tip = edit ? L(`Punkte, mit denen du skillst. Jedes Waffenset hat bis zu ${max}; derselbe Punkt gilt in beiden Sets und kostet nur einmal.`, `The points you allocate with. Each weapon set has up to ${max}; the same point counts for both sets and is only paid once.`)
+    : L('Welches Waffenset ist aktiv?', 'Which weapon set is active?');
+  const btn = (k, label) => `<button class="${TREE.wsMode === k ? 'on' : ''}" data-action="tree-ws" data-k="${k}">${k ? `<i class="ws-dot ws${k}"></i>` : ''}${label}</button>`;
+  el.innerHTML = `<div class="seg" title="${esc(tip)}">${btn(0, edit ? `Normal <small>${main}</small>` : L('Beide Sets', 'Both sets'))}${[1, 2].map((k) => btn(k, `Set ${k} <small class="${ws[k] > max ? 'over' : ''}">${ws[k]}/${max}</small>`)).join('')}</div>`;
+}
+
+function refreshTreeUI() { treeSets(); treeBar(); treeSide(); treePrio(); nodeSheet(); draw(); }
 
 /* ------------------------------------------------------------ Zeichnen */
 let canvas, ctx, raf = 0, ro = null;
@@ -705,7 +741,9 @@ function paint() {
   let st = levelState(p);
   if (TREE.upto != null) st = { ...st, alloc: new Set(p.nodes.slice(0, TREE.upto)), later: new Set(), next: [] };   // Notable-Reihenfolge
   const alloc = st.alloc;
-  const isOn = (id) => alloc.has(id) || id === start || id === asc;
+  const only = canEdit() ? 0 : TREE.wsMode;   // nur ein Waffenset zeigen
+  const isOn = (id) => (alloc.has(id) && (!only || !wsOf(p, id) || wsOf(p, id) === only)) || id === start || id === asc;
+  const tint = (id) => (canEdit() && preview.has(id) && !TREE.nodes.get(id).a ? TREE.wsMode : wsOf(p, id));
   const planned = (id) => st.later.has(id);
   const nextIdx = new Map(st.next.map((id, i) => [id, i + 1]));
   const preview = new Set(canEdit() && TREE.hover ? shortestPath(p, TREE.hover) || [] : []);
@@ -726,15 +764,22 @@ function paint() {
   if (hov?.k === 'jewel' && !hov.a) drawJewelRadius(hov, s);
 
   // Verbindungen
-  const groups = { off: [], ascOff: [], plan: [], on: [], pre: [] };
+  const have = (id) => !!TREE.own && (TREE.own.has(id) || id === start || id === asc);   // Guide: hat der eigene Build schon
+  const groups = { off: [], ascOff: [], own: [], own1: [], own2: [], plan: [], plan1: [], plan2: [], on: [], on1: [], on2: [], pre: [], pre1: [], pre2: [] };
   for (const e of TREE.edges) {
     if (!visible(e.a, p) || !visible(e.b, p) || (!onScreen(e.a) && !onScreen(e.b))) continue;
     let g = isOn(e.a.id) && isOn(e.b.id) ? 'on' : (preview.has(e.a.id) || isOn(e.a.id)) && (preview.has(e.b.id) || isOn(e.b.id)) && (preview.has(e.a.id) || preview.has(e.b.id)) ? 'pre' : 'off';
     if (g === 'off' && (planned(e.a.id) || isOn(e.a.id)) && (planned(e.b.id) || isOn(e.b.id))) g = 'plan';
+    if (g !== 'off') {   // Waffenset-Wege in ihrer Farbe; zwei verschiedene Sets hängen nicht zusammen
+      const a = tint(e.a.id), b = tint(e.b.id);
+      if (a && b && a !== b) g = 'off'; else { if (g === 'on' && have(e.a.id) && have(e.b.id)) g = 'own'; g += a || b || ''; }
+    }
     groups[g === 'off' && e.a.a ? 'ascOff' : g].push(e);
   }
   const lw = Math.max(1.2 / s, 9);
-  for (const [g, color, width] of [['off', '#2c323c', lw], ['ascOff', 'rgba(190,196,210,0.45)', lw], ['plan', 'rgba(214,168,78,0.35)', lw * 1.2], ['pre', 'rgba(240,201,119,0.55)', lw * 1.3], ['on', '#d6a84e', lw * 1.5]]) {
+  for (const [g, color, width] of [['off', '#2c323c', lw], ['ascOff', 'rgba(190,196,210,0.45)', lw], ['plan', 'rgba(214,168,78,0.35)', lw * 1.2], ['plan1', WS_COLOR[1] + '59', lw * 1.2], ['plan2', WS_COLOR[2] + '59', lw * 1.2],
+    ['own', 'rgba(214,168,78,0.38)', lw * 1.2], ['own1', WS_COLOR[1] + '61', lw * 1.2], ['own2', WS_COLOR[2] + '61', lw * 1.2],
+    ['pre', 'rgba(240,201,119,0.55)', lw * 1.3], ['pre1', WS_COLOR[1] + '8c', lw * 1.3], ['pre2', WS_COLOR[2] + '8c', lw * 1.3], ['on', '#d6a84e', lw * 1.5], ['on1', WS_COLOR[1], lw * 1.9], ['on2', WS_COLOR[2], lw * 1.9]]) {
     ctx.beginPath();
     for (const e of groups[g]) {
       if (e.cx != null) {
@@ -753,15 +798,21 @@ function paint() {
     if (!visible(n, p) || !onScreen(n)) continue;
     const on = isOn(n.id), pre = preview.has(n.id);
     const r = KIND_R[n.k] || 26;
-    if (detailed && n.k !== 'start') drawNodeDetailed(n, on || pre, r, pre && !on);
+    const dim = on && n.k !== 'start' && have(n.id);
+    if (dim) { ctx.save(); ctx.globalAlpha = .4; }
+    if (detailed && n.k !== 'start') drawNodeDetailed(n, on || pre, r, pre && !on, dim ? .4 : 1);
     else if (n.k === 'start' && TREE.sprites?.ring) { /* Fassung im Ring */ }
     else {
       ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
-      ctx.fillStyle = on ? '#d6a84e' : pre ? '#8a7140' : n.k === 'start' ? '#1c2129' : '#232831';
+      ctx.fillStyle = on ? WS_COLOR[wsOf(p, n.id)] || '#d6a84e' : pre ? '#8a7140' : n.k === 'start' ? '#1c2129' : '#232831';
       ctx.fill();
       ctx.lineWidth = Math.max(1.5 / s, n.k === 'normal' ? 5 : 8);
-      ctx.strokeStyle = on ? '#f0c977' : n.k === 'keystone' ? '#b98d44' : n.k === 'notable' ? '#8a7448' : n.a ? '#6d5a8f' : '#454c58';
+      ctx.strokeStyle = on ? WS_COLOR[wsOf(p, n.id)] || '#f0c977' : n.k === 'keystone' ? '#b98d44' : n.k === 'notable' ? '#8a7448' : n.a ? '#6d5a8f' : '#454c58';
       ctx.stroke();
+    }
+    if (TREE.own && on && !dim && n.k !== 'start' && !have(n.id)) {   // Guide: fehlt dem eigenen Build noch
+      ctx.beginPath(); ctx.arc(n.x, n.y, r + 26, 0, Math.PI * 2);
+      ctx.lineWidth = Math.max(2 / s, 12); ctx.strokeStyle = MISS_COLOR; ctx.stroke();
     }
     if (planned(n.id) && !on) {   // kommt laut Plan später
       ctx.beginPath(); ctx.arc(n.x, n.y, r + 10, 0, Math.PI * 2);
@@ -771,6 +822,7 @@ function paint() {
       ctx.beginPath(); ctx.arc(n.x, n.y, r + 12, 0, Math.PI * 2);
       ctx.lineWidth = Math.max(2 / s, 9); ctx.strokeStyle = WS_COLOR[p.ws[n.id]] || '#fff'; ctx.stroke();
     }
+    if (dim) ctx.restore();
     if (nextIdx.has(n.id)) {       // die nächsten Punkte, nummeriert
       ctx.beginPath(); ctx.arc(n.x, n.y, r + 18, 0, Math.PI * 2);
       ctx.lineWidth = Math.max(2.5 / s, 12); ctx.strokeStyle = '#57e0c8'; ctx.stroke();
@@ -781,6 +833,10 @@ function paint() {
     if (hits.has(n.id)) {
       ctx.beginPath(); ctx.arc(n.x, n.y, r + 22, 0, Math.PI * 2);
       ctx.lineWidth = Math.max(2.5 / s, 12); ctx.strokeStyle = TREE.results[TREE.resultIdx] === n.id || n.id === TREE.uptoId ? '#ffffff' : '#4fc3f7'; ctx.stroke();
+    }
+    if (n.id === TREE.tap) {   // am Finger angetippt
+      ctx.beginPath(); ctx.arc(n.x, n.y, r + 24, 0, Math.PI * 2);
+      ctx.lineWidth = Math.max(3 / s, 12); ctx.strokeStyle = '#ffffff'; ctx.stroke();
     }
     if (n.k === 'start') {
       const own = n.id === start;
@@ -850,7 +906,7 @@ function drawJewelRadius(n, s) {
   }
 }
 
-function drawNodeDetailed(n, active, r, previewOnly) {
+function drawNodeDetailed(n, active, r, previewOnly, alpha = 1) {
   const sp = TREE.sprites;
   const type = n.k === 'keystone' ? 'keystone' : n.k === 'notable' ? 'notable' : 'normal';
   const atlas = active ? sp.on : sp.off;
@@ -858,7 +914,7 @@ function drawNodeDetailed(n, active, r, previewOnly) {
   const size = ICON_SIZE[n.k] || ICON_SIZE.normal;
   if (f) {
     ctx.save(); ctx.beginPath(); ctx.arc(n.x, n.y, size / 2, 0, Math.PI * 2); ctx.clip();
-    ctx.globalAlpha = previewOnly ? 0.7 : 1;
+    ctx.globalAlpha = previewOnly ? 0.7 : alpha;
     ctx.drawImage(atlas.img, f.x, f.y, f.w, f.h, n.x - size / 2, n.y - size / 2, size, size);
     ctx.restore();
   } else {
@@ -874,7 +930,7 @@ function drawNodeDetailed(n, active, r, previewOnly) {
   if (fr) {
     const fw = (n.k === 'ascStart' ? 2.2 : n.k === 'jewel' ? 1.6 : 1.42) * size;
     const fh = fw * (fr.h / fr.w);
-    ctx.globalAlpha = previewOnly ? 0.75 : 1;
+    ctx.globalAlpha = previewOnly ? 0.75 : alpha;
     ctx.drawImage(sp.frame.img, fr.x, fr.y, fr.w, fr.h, n.x - fw / 2, n.y - fh / 2, fw, fh);
     ctx.globalAlpha = 1;
   }
@@ -888,31 +944,60 @@ function nodeAt(mx, my) {
   let best = null, bestD = Infinity;
   for (const n of TREE.nodes.values()) {
     if (!visible(n, p) || n.k === 'start') continue;
-    const d = Math.hypot(n.x - x, n.y - y), lim = Math.max((KIND_R[n.k] || 26) * 1.5, 10 / s);
+    const d = Math.hypot(n.x - x, n.y - y), lim = Math.max((KIND_R[n.k] || 26) * 1.5, (byTouch() ? 20 : 10) / s);
     if (d < lim && d < bestD) { best = n; bestD = d; }
   }
   return best;
 }
 
-function showTip(n, mx, my) {
-  const tip = $('#tree-tip');
-  if (!n) { tip.hidden = true; return; }
-  const p = currentPlan(), alloc = p.nodes.includes(n.id);
-  const path = alloc ? null : shortestPath(p, n.id);
+/** Name, Art, Werte und Notizen eines Knotens (Tooltip und Info-Feld) */
+function nodeInfo(n, p) {
   const kind = { normal: L('Passiv', 'Passive'), notable: 'Notable', keystone: 'Keystone', jewel: L('Juwelen-Sockel', 'Jewel socket'), ascStart: L('Aszendenz-Start', 'Ascendancy start') }[n.k] || '';
-  tip.innerHTML = `<div class="tt-name k-${n.k}">${esc(n.n || kind)}</div><div class="tt-kind">${kind}${n.a ? ` · ${esc(planClass(p).asc.find((a) => a.id === n.a)?.name || '')}` : ''}</div>
+  return `<div class="tt-name k-${n.k}">${esc(n.n || kind)}</div><div class="tt-kind">${kind}${n.a ? ` · ${esc(planClass(p).asc.find((a) => a.id === n.a)?.name || '')}` : ''}</div>
     ${n.s.length ? `<div class="tt-stats">${n.s.map((s) => esc(s).replace(/\n/g, '<br>')).join('<br>')}</div>` : ''}
     ${n.opt ? `<div class="tt-stats">${n.opt.map((o) => `<b>${esc(o.n)}</b>: ${o.s.map(esc).join(', ')}`).join('<br>')}</div>` : ''}
     ${n.f ? `<div class="tt-flavour">${esc(n.f)}</div>` : ''}
     ${n.k === 'jewel' && !n.a ? `<div class="tt-kind">${L('Kreise: Radius kleiner, mittlerer, großer und sehr großer Juwelen', 'Circles: small, medium, large and very large jewel radius')}</div>` : ''}
     ${p.notes?.[n.id] ? `<div class="tt-note">${esc(p.notes[n.id])}</div>` : ''}
-    ${p.lv?.[n.id] || p.ws?.[n.id] ? `<div class="tt-kind">${p.lv?.[n.id] ? `${L('Level', 'Level')}${lvText(p.lv[n.id])}` : ''}${p.ws?.[n.id] ? ` · ${L('Waffenset', 'Weapon set')} ${p.ws[n.id]}` : ''}</div>` : ''}
+    ${p.lv?.[n.id] || p.ws?.[n.id] ? `<div class="tt-kind">${p.lv?.[n.id] ? `${L('Level', 'Level')}${lvText(p.lv[n.id])}` : ''}${p.ws?.[n.id] ? ` · ${L('Waffenset', 'Weapon set')} ${p.ws[n.id]}` : ''}</div>` : ''}`;
+}
+
+/** Maus: Tooltip am Knoten; n = null schließt (Name bewusst nicht showTip – das ist das Tooltip-Fenster in builds.js, alle Skripte teilen sich die Namen) */
+function hoverTip(n, mx, my) {
+  const tip = $('#tree-tip');
+  if (!n) { tip.hidden = true; return; }
+  const p = currentPlan(), alloc = p.nodes.includes(n.id);
+  const path = alloc ? null : shortestPath(p, n.id);
+  tip.innerHTML = `${nodeInfo(n, p)}
     <div class="tt-hint">${n.k === 'ascStart' ? '' : !canEdit() ? L('Zum Ändern oben auf „Bearbeiten“ klicken', 'Click “Edit” above to make changes') : alloc ? L('Klick: entfernen', 'Click: remove') : path ? L(`Klick: skillen (+${path.length} ${path.length === 1 ? 'Punkt' : 'Punkte'})`, `Click: allocate (+${path.length} ${path.length === 1 ? 'point' : 'points'})`) : L('Nicht erreichbar', 'Not reachable')}</div>`;
   tip.hidden = false;
   const wrap = $('#tree-wrap').getBoundingClientRect();
   const tw = tip.offsetWidth, th = tip.offsetHeight;
   tip.style.left = Math.min(mx + 18, wrap.width - tw - 8) + 'px';
   tip.style.top = Math.min(my + 18, wrap.height - th - 8) + 'px';
+}
+
+/** Finger: Info-Feld zum angetippten Knoten (TREE.tap) */
+function nodeSheet() {
+  const wrap = $('#tree-wrap'), n = TREE.tap && TREE.nodes?.get(TREE.tap), p = n && currentPlan();
+  if (!n || !visible(n, p)) { TREE.tap = null; return infoSheet(wrap, 'tree', null); }
+  const i = p.nodes.indexOf(n.id), on = i >= 0, edit = canEdit() && n.k !== 'ascStart', path = !on && edit ? shortestPath(p, n.id) : null;
+  const state = on && TREE.own ? (TREE.own.has(n.id) ? L('Hat dein Build schon', 'Your build already has this') : L('Fehlt dir noch', 'Still missing in your build'))
+    : on ? L(`Punkt ${i + 1} von ${p.nodes.length} im Plan`, `Point ${i + 1} of ${p.nodes.length} in the plan`) : TREE.embed && !canEdit() ? L('Nicht im Plan', 'Not in the plan') : edit && !path ? L('Von hier aus nicht erreichbar', 'Not reachable from here') : '';
+  return infoSheet(wrap, 'tree', `${nodeInfo(n, p)}${state ? `<div class="tt-hint">${state}${TREE.upto != null ? L(' · der Baum zeigt den Stand bis hierher', ' · the tree shows the plan up to here') : ''}</div>` : ''}`,
+    !edit ? '' : on ? `<button class="btn" data-action="tree-info-do">${icon('x')}${L('Entfernen', 'Remove')}</button>`
+      : path ? `<button class="btn btn-primary" data-action="tree-info-do">${icon('plus')}${L(`Skillen (${path.length} ${path.length === 1 ? 'Punkt' : 'Punkte'})`, `Allocate (${path.length} ${path.length === 1 ? 'point' : 'points'})`)}</button>` : '');
+}
+/** id = null schließt; zoom = heranfliegen (aus der Notable-Reihenfolge oder Seitenleiste) */
+function tapNode(id, zoom = false) {
+  TREE.tap = TREE.hover = id; if (!zoom) TREE.upto = TREE.uptoId = null;
+  const el = nodeSheet(), n = id && TREE.nodes.get(id);
+  if (el && n) {
+    showSheet(el);
+    const v = clearOfSheet(canvas, TREE.view, n, el, zoom ? Math.max(TREE.view.s, 0.32) : TREE.view.s, zoom);
+    if (v) flyTo(v.cx, v.cy, v.s, zoom ? 420 : 220);
+  }
+  draw();
 }
 
 function toggleNode(n) {
@@ -924,9 +1009,13 @@ function toggleNode(n) {
     prune(p);
   } else {
     const path = shortestPath(p, n.id);
+    if (!path && TREE.wsMode && ['keystone', 'jewel'].includes(n.k)) { toast(L('Keystones und Juwelen-Sockel gehen nur mit normalen Punkten.', 'Keystones and jewel sockets can only be allocated with normal points.')); return; }
     if (!path) { toast(L('Dieser Knoten ist von deinen geskillten Knoten aus nicht erreichbar.', 'This node can’t be reached from your allocated nodes.')); return; }
     if (n.a && points(p).asc + path.length > ASC_POINTS) { toast(L(`Maximal ${ASC_POINTS} Aszendenz-Punkte.`, `At most ${ASC_POINTS} ascendancy points.`)); return; }
+    const set = n.a ? 0 : TREE.wsMode, max = wsMax(p);
+    if (set && points(p).ws[set] + path.length > max) { toast(L(`Waffenset ${set} hat höchstens ${max} Punkte – dafür bräuchte es ${points(p).ws[set] + path.length}.`, `Weapon set ${set} has at most ${max} points – this would need ${points(p).ws[set] + path.length}.`)); return; }
     p.nodes.push(...path);
+    if (set) for (const id of path) (p.ws ||= {})[id] = set;
   }
   savePlan(p);
   refreshTreeUI();
@@ -947,26 +1036,28 @@ function bindCanvas() {
     const r = canvas.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
     if (drag) {
       const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
-      if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+      if (Math.abs(dx) + Math.abs(dy) > TAP_SLOP(ev)) drag.moved = true;
       if (drag.moved) {
         TREE.view.cx = drag.cx - dx / TREE.view.s; TREE.view.cy = drag.cy - dy / TREE.view.s;
-        showTip(null); TREE.hover = null; draw(); return;
+        hoverTip(null); if (ev.pointerType !== 'touch') TREE.hover = null; draw(); return;
       }
     }
+    if (ev.pointerType === 'touch') return;   // Finger: Info-Feld statt Tooltip
     const n = nodeAt(mx, my);
     if ((n?.id || null) !== TREE.hover) { TREE.hover = n?.id || null; draw(); }
     canvas.style.cursor = n ? 'pointer' : 'grab';
-    showTip(n, mx, my);
+    hoverTip(n, mx, my);
   });
   canvas.addEventListener('pointerup', (ev) => {
     if (drag && !drag.moved && ev.button === 0) {
       const r = canvas.getBoundingClientRect();
       const n = nodeAt(ev.clientX - r.left, ev.clientY - r.top);
-      if (n) toggleNode(n);
+      if (ev.pointerType === 'touch') tapNode(n?.id || null);   // erst ansehen, skillen über den Knopf im Info-Feld
+      else { if (TREE.tap) tapNode(null); if (n) toggleNode(n); }
     }
     drag = null;
   });
-  canvas.addEventListener('pointerleave', () => { TREE.hover = null; showTip(null); draw(); });
+  canvas.addEventListener('pointerleave', (ev) => { if (ev.pointerType === 'touch') return; TREE.hover = null; hoverTip(null); draw(); });
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
     const r = canvas.getBoundingClientRect();
@@ -1001,8 +1092,7 @@ function zoomAt(f, mx = canvas.clientWidth / 2, my = canvas.clientHeight / 2) {
 /* ------------------------------------------------------------ Einbinden */
 /** opts.embed: in der Build-Seite (ohne Plan-Auswahl; vorher TREE.planId setzen) */
 async function mountTree(el, opts = {}) {
-  TREE.embed = !!opts.embed;
-  if (!TREE.embed) TREE.edit = false;
+  TREE.embed = !!opts.embed; TREE.wsMode = 0; TREE.tap = null; TREE.own = opts.own || null;   // own: Knoten des eigenen Builds (Reiter „Guide“)
   treeShell(el);
   canvas = $('#tree-canvas', el); ctx = canvas.getContext('2d');
   const msg = $('#tree-msg', el);
@@ -1032,35 +1122,46 @@ PAGES.tree = {
   update: () => { if (TREE.data && !TREE.error) refreshTreeUI(); },
   unmount: unmountTree,
 };
-function unmountTree() { ro?.disconnect(); ro = null; canvas = null; ctx = null; TREE.embed = false; TREE.upto = TREE.uptoId = null; prioTip(null); $('#tree-tip')?.setAttribute('hidden', ''); }
+function unmountTree() { ro?.disconnect(); ro = null; canvas = null; ctx = null; TREE.embed = false; TREE.upto = TREE.uptoId = TREE.tap = TREE.hover = null; prioTip(null); $('#tree-tip')?.setAttribute('hidden', ''); }
 
 Object.assign(ACTIONS, {
   'tree-zoom': (a) => zoomAt(parseFloat(a.dataset.z)),
   'tree-fit': () => { fitView(true); draw(); },
   'tree-side': () => { TREE.side = !TREE.side; treeSide(); treeBar(); },
-  'tree-edit': () => { TREE.edit = !TREE.edit; TREE.hover = null; refreshTreeUI(); },
   'tree-tab': (a) => { TREE.sideTab = a.dataset.tab; treeSide(); },
   'tree-tobuild': (a) => { BUILDS.tab = tabOf(a.dataset.tab); BUILDS.slot = null; setView({ type: 'builds', id: currentPlan().id }); scrollToPart(a.dataset.tab); },
   'tree-levelmode': (a) => { TREE.follow = false; setLevel(a.checked ? (TREE.level ?? (typeof LOG !== 'undefined' && LOG.state?.level) ?? 1) : null); },
   'tree-follow': () => { TREE.follow = !TREE.follow; if (TREE.follow) setLevel(LOG.state?.level || 1); else refreshTreeUI(); },
-  'tree-goto': (a) => { const n = TREE.nodes.get(a.dataset.id); if (n) flyTo(n.x, n.y, Math.max(TREE.view.s, 0.32)); },
+  'tree-goto': (a) => {
+    const n = TREE.nodes.get(a.dataset.id);
+    if (!n) return;
+    if (!byTouch()) { flyTo(n.x, n.y, Math.max(TREE.view.s, 0.32)); return; }
+    if (TREE.side && canvas.clientWidth < 700) { TREE.side = false; treeSide(); treeBar(); }   // verdeckt sonst den Baum
+    const i = a.dataset.prio ? currentPlan().nodes.indexOf(n.id) : -1;
+    TREE.upto = i >= 0 ? i + 1 : null; TREE.uptoId = i >= 0 ? n.id : null;
+    tapNode(n.id, true);
+  },
+  'tree-info-x': () => tapNode(null),
+  'tree-info-do': () => { const n = TREE.nodes.get(TREE.tap); TREE.upto = TREE.uptoId = null; if (n) toggleNode(n); },
   'tree-reset': () => {
     const p = currentPlan();
     if (!p.nodes.length) return;
     if (p === TREE.sb) {   // Betrachter: kein Build, einfach leeren (mit Rückgängig)
-      const before = [...p.nodes];
-      p.nodes = []; savePlan(p); refreshTreeUI();
-      toast(L('Zurückgesetzt', 'Reset'), { label: L('Rückgängig', 'Undo'), fn: () => { p.nodes = before; savePlan(p); refreshTreeUI(); } });
+      const before = [...p.nodes], ws = p.ws;
+      p.nodes = []; delete p.ws; savePlan(p); refreshTreeUI();
+      toast(L('Zurückgesetzt', 'Reset'), { label: L('Rückgängig', 'Undo'), fn: () => { p.nodes = before; if (ws) p.ws = ws; savePlan(p); refreshTreeUI(); } });
       return;
     }
     askConfirm({ title: L('Passivbaum zurücksetzen?', 'Reset passive tree?'), ok: L('Zurücksetzen', 'Reset'),
       text: L(`Alle ${p.nodes.length} geskillten Knoten von „${p.name}“ werden entfernt.`, `All ${p.nodes.length} allocated nodes of “${p.name}” will be removed.`) },
-    () => undoable(L('Plan zurückgesetzt', 'Plan reset'), () => { currentPlan().nodes = []; }));
+    () => undoable(L('Plan zurückgesetzt', 'Plan reset'), () => { const b = currentPlan(); b.nodes = []; delete b.ws; }));
   },
+  'tree-ws': (a) => { TREE.wsMode = +a.dataset.k; refreshTreeUI(); },
   // Build aus einer älteren Liga auf den aktuellen Baum umstellen (fehlende Knoten raus, Lücken schließen)
   'tree-convert': () => {
     const p = TREE.embed && D.trees.find((t) => t.id === TREE.planId);
     if (!p || !TREE.current || planLine(p) === TREE.current) return;
+    if (p.meta?.src?.url) { editBuild(p); return; }   // poe.ninja-Charakter → nur eine Kopie ändern
     askConfirm({ title: L(`Auf Baum ${lineLabel(TREE.current)} umstellen?`, `Switch to tree ${lineLabel(TREE.current)}?`), ok: L('Umstellen', 'Switch'), danger: false,
       text: L(`„${p.name}“ nutzt den Baum ${lineLabel(planLine(p))}. Knoten, die es im neuen Baum nicht mehr gibt, fallen weg; Lücken werden über den kürzesten Weg geschlossen. Tipp: vorher im Drei-Punkte-Menü duplizieren, dann bleibt die alte Fassung erhalten.`,
         `“${p.name}” uses the ${lineLabel(planLine(p))} tree. Nodes that no longer exist are dropped; gaps are closed via the shortest path. Tip: duplicate it first (three-dot menu) to keep the old version.`) },
@@ -1074,8 +1175,10 @@ Object.assign(ACTIONS, {
       toast(L(`Auf Baum ${lineLabel(TREE.current)} umgestellt.`, `Switched to tree ${lineLabel(TREE.current)}.`)
         + (r.removed ? L(` ${r.removed} Knoten gibt es nicht mehr.`, ` ${r.removed} nodes no longer exist.`) : '')
         + (r.added ? L(` ${r.added} Knoten ergänzt.`, ` ${r.added} nodes added.`) : ''), { ms: 9000, label: L('Rückgängig', 'Undo'), fn: async () => {
-        Object.keys(p).forEach((k) => delete p[k]); Object.assign(p, before); savePlan(p);
-        await ensureLine(planLine(p)); fitView(); refreshTreeUI(); if (typeof renderBuilds === 'function') renderBuilds();
+        const q = D.trees.find((t) => t.id === before.id);   // nach einem Abgleich ist es ein anderes Objekt
+        if (!q) return;
+        Object.keys(q).forEach((k) => delete q[k]); Object.assign(q, before); savePlan(q);
+        await ensureLine(planLine(q)); fitView(); refreshTreeUI(); if (typeof renderBuilds === 'function') renderBuilds();
       } });
     });
   },
@@ -1100,6 +1203,6 @@ document.addEventListener('change', async (ev) => {
   if (t === 'tree-class') {
     p.cls = +ev.target.value; p.asc = planClass(p).asc[0]?.id || null; prune(p); savePlan(p); fitView();
   }
-  if (t === 'tree-asc') { p.asc = ev.target.value; prune(p); savePlan(p); }
+  if (t === 'tree-asc') { p.asc = ev.target.value || null; prune(p); savePlan(p); }
   runSearch(); refreshTreeUI();
 });

@@ -48,13 +48,40 @@ const CLOUD = (() => {
       h.Authorization = 'Bearer ' + t;
     }
     if (body !== undefined && !(body instanceof Blob) && typeof body !== 'string') { h['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
-    const r = await fetch(BASE + path, { method, headers: h, body, cache: 'no-store' });
+    // Ohne Netz melden Browser nur Englisches wie „Failed to fetch“
+    const r = await fetch(BASE + path, { method, headers: h, body, cache: 'no-store' }).catch(() => { throw new Error(LL('Keine Verbindung zum Internet.', 'No internet connection.')); });
     const text = await r.text();
     let j = null;
     try { j = text ? JSON.parse(text) : null; } catch { j = text; }
     if (!r.ok) throw fail(r.status, j);
     return j;
   }
+
+  /* Zuletzt geladener Stand der Handy-Version (für offline) in IndexedDB: localStorage fasst nur rund 5 MB und bleibt so für
+     Ungespeichertes frei. Geht IndexedDB nicht (privates Fenster), doch localStorage. Gilt nur für das Konto, das ihn abgelegt hat. */
+  let dbp = null;
+  const openDb = () => (dbp ||= new Promise((res, rej) => {
+    const r = indexedDB.open('poe2c', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result); r.onerror = () => { dbp = null; rej(r.error); };
+  }));
+  const idb = async (mode, fn) => {
+    const tx = (await openDb()).transaction('kv', mode), r = fn(tx.objectStore('kv'));
+    return new Promise((res, rej) => { tx.oncomplete = () => res(r.result); tx.onerror = tx.onabort = () => rej(tx.error); });
+  };
+  const cache = {
+    get: async () => {
+      let c = null;
+      try { c = await idb('readonly', (st) => st.get(CKEY)); } catch { /* dann localStorage */ }
+      try { c ||= JSON.parse(localStorage.getItem(CKEY)); } catch { /* nichts da */ }
+      return c && (!c.uid || c.uid === session?.user.id) ? { data: c.data, version: c.version } : null;
+    },
+    set: async (data, version) => {
+      const c = { uid: session?.user.id, data: JSON.parse(JSON.stringify(data)), version };
+      try { await idb('readwrite', (st) => st.put(c, CKEY)); localStorage.removeItem(CKEY); }
+      catch { try { localStorage.setItem(CKEY, JSON.stringify(c)); } catch { /* voll */ } }
+    },
+  };
 
   /* -------------------------------------------------------- Anmeldung */
   function setSession(j) {
@@ -68,7 +95,7 @@ const CLOUD = (() => {
   }
   function clearSession() {
     session = null;
-    localStorage.removeItem(SKEY); localStorage.removeItem(MKEY); localStorage.removeItem(CKEY);
+    localStorage.removeItem(SKEY); localStorage.removeItem(MKEY); localStorage.removeItem(CKEY); localStorage.removeItem('poe2c.logs'); idb('readwrite', (st) => st.delete(CKEY)).catch(() => {});
   }
   async function token() {
     if (!session) return null;
@@ -141,7 +168,7 @@ const CLOUD = (() => {
     for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822519); }
     return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + s.length.toString(36);
   }
-  const empty = (d) => !d || !['entries', 'trees', 'atlas', 'todos', 'crafts'].some((k) => d[k]?.length);
+  const empty = (d) => !d || !['entries', 'trees', 'atlas', 'todos', 'crafts'].some((k) => d[k]?.some((x) => k !== 'entries' || !isStarter(x)));
 
   /* -------------------------------------------------------- Bilder */
   const imgUrl = (file) => session ? `${BASE}/storage/v1/object/public/companion/${session.user.id}/${encodeURIComponent(file)}` : '';
@@ -198,7 +225,7 @@ const CLOUD = (() => {
       const done = (v) => { closeModal(); res(v); };
       $('#cs-cloud', m).onclick = () => done('cloud');
       $('#cs-local', m).onclick = () => done('local');
-      // ✕, Esc oder Klick daneben schließen den Dialog → als „weggeklickt“ werten
+      // X, Esc oder Klick daneben schließen den Dialog → als „weggeklickt“ werten
       const iv = setInterval(() => { if (!document.body.contains(m)) { clearInterval(iv); res(null); } }, 400);
     });
   }
@@ -207,7 +234,7 @@ const CLOUD = (() => {
     if (window.STATIC || !session || !D) return;
     if (manual) declined = false;
     if (declined && meta().base == null) return;
-    if (state.busy || pending || saving) { schedule(4000); return; }
+    if (state.busy || pending || saving || (!manual && modalOpen())) { schedule(4000); return; }   // offener Dialog: sein Inhalt gehörte sonst zu ausgetauschten Daten
     state.busy = true; state.error = ''; foot();
     try {
       for (let tries = 0; tries < 3; tries++) {
@@ -215,6 +242,8 @@ const CLOUD = (() => {
         if (m.base != null && h === m.hash && await pullVersion() === m.base) break;   // nichts zu tun
         const row = await pull();
         if (!row) { if (await push(0)) break; continue; }
+        if (hash(D) !== h) continue;   // während der Anfrage etwas geändert → neu vergleichen, sonst ginge es verloren
+        if (!manual && modalOpen()) { schedule(4000); break; }
         // gleicher Inhalt (z. B. schon über OneDrive angekommen) → nur merken
         if (hash(normalize(structuredClone(row.data))) === h) { setMeta(row.version, h); break; }
         if (m.base == null) {   // erster Abgleich auf diesem Gerät
@@ -243,15 +272,31 @@ const CLOUD = (() => {
     } finally { state.busy = false; foot(); }
   }
   function schedule(ms = 2500) { clearTimeout(timer); timer = setTimeout(sync, ms); }
-  const foot = () => { const el = $('#cloud-foot'); if (el) el.outerHTML = footHtml(); };
+  const foot = () => { const el = $('#cloud-foot'); if (el) el.outerHTML = footHtml(); renderTop(); };
 
   /* -------------------------------------------------------- Anmeldeformular */
+  // Umschalter „Anmelden | Konto erstellen“: gleiche Felder, ein Hauptknopf
+  const modeHint = (mode) => (mode === 'up'
+    ? LL('Neues Konto: E-Mail eintragen und ein Passwort ausdenken (mindestens 8 Zeichen).', 'New account: enter your email and choose a password (at least 8 characters).')
+    : LL('Noch nie angemeldet? Dann oben „Konto erstellen“ wählen.', 'Never signed in before? Choose “Create account” above.'));
+  function setMode(form, mode) {
+    const up = mode === 'up';
+    form.dataset.mode = mode;
+    $$('.cloud-mode button', form).forEach((b) => { const on = b.dataset.mode === mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    $('.cloud-hint', form).textContent = modeHint(mode);
+    $('[type=submit]', form).textContent = up ? LL('Konto erstellen', 'Create account') : LL('Anmelden', 'Sign in');
+    form.password.autocomplete = up ? 'new-password' : 'current-password';
+    form.password.placeholder = up ? LL('Neues Passwort', 'New password') : LL('Passwort', 'Password');
+    $('[data-cloud="forgot"]', form).hidden = up;
+    $('.cloud-msg', form).textContent = '';
+  }
   function formHtml(id) {
-    return `<form class="cloud-form" id="${id}" autocomplete="on">
+    return `<form class="cloud-form" id="${id}" data-mode="in" autocomplete="on">
+      <div class="seg cloud-mode"><button type="button" class="on" data-mode="in" aria-pressed="true">${LL('Anmelden', 'Sign in')}</button><button type="button" data-mode="up" aria-pressed="false">${LL('Konto erstellen', 'Create account')}</button></div>
+      <small class="cloud-hint">${modeHint('in')}</small>
       <input class="input" name="email" type="email" autocomplete="username" placeholder="${LL('E-Mail', 'Email')}" required>
       <input class="input" name="password" type="password" autocomplete="current-password" placeholder="${LL('Passwort', 'Password')}" minlength="8" required>
-      <div class="cloud-btns"><button class="btn btn-primary" type="submit" value="in">${LL('Anmelden', 'Sign in')}</button>
-      <button class="btn" type="submit" value="up">${LL('Konto erstellen', 'Create account')}</button>
+      <div class="cloud-btns"><button class="btn btn-primary" type="submit">${LL('Anmelden', 'Sign in')}</button>
       <button class="btn btn-ghost btn-sm" type="button" data-cloud="forgot">${LL('Passwort vergessen?', 'Forgot password?')}</button></div>
       <small class="cloud-msg" role="status"></small></form>`;
   }
@@ -260,7 +305,7 @@ const CLOUD = (() => {
     const say = (t, bad) => { msg.textContent = t; msg.classList.toggle('bad', !!bad); };
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
-      const email = form.email.value.trim(), pw = form.password.value, up = ev.submitter?.value === 'up';
+      const email = form.email.value.trim(), pw = form.password.value, up = form.dataset.mode === 'up';
       $$('button', form).forEach((b) => { b.disabled = true; });
       say(LL('Einen Moment …', 'One moment …'));
       try {
@@ -274,12 +319,27 @@ const CLOUD = (() => {
       } catch (e) { say(e.message, true); }
       $$('button', form).forEach((b) => { b.disabled = false; });
     });
+    $('.cloud-mode', form).onclick = (ev) => { const b = ev.target.closest('button'); if (b) setMode(form, b.dataset.mode); };
     $('[data-cloud="forgot"]', form).onclick = async () => {
       const email = form.email.value.trim();
       if (!email) { say(LL('Bitte zuerst die E-Mail eintragen.', 'Please enter your email first.'), true); form.email.focus(); return; }
       try { await recover(email); say(LL('E-Mail zum Zurücksetzen verschickt (falls es das Konto gibt).', 'Reset email sent (if the account exists).')); } catch (e) { say(e.message, true); }
     };
   }
+  /** PC: Anmelden/Registrieren als Dialog (Knopf oben rechts, solange man nicht angemeldet ist) */
+  function openSignIn() {
+    const m = openModal(`${modalHead(LL('Konto', 'Account'))}<div class="modal-body">
+      <p>${LL('Mit einem Konto sind Einträge, Builds und Atlas-Pläne auf allen Geräten gleich, auch auf dem Handy. Ohne Konto bleibt alles wie bisher auf diesem PC.', 'With an account, entries, builds and atlas plans are the same on all your devices, including your phone. Without one, everything stays on this PC as before.')}</p>
+      ${formHtml('signin-form')}</div>`, { small: true });
+    bindForm($('#signin-form', m), async () => {
+      closeModal(); render();
+      toast(LL('Angemeldet als ', 'Signed in as ') + session.user.email);
+      await sync(true);
+    });
+    autoFocus($('[name=email]', m));
+  }
+  TOPBAR.push(() => (session || window.STATIC ? ''
+    : `<button class="top-btn signin" data-action="cloud-signin" title="${LL('Anmelden oder Konto erstellen', 'Sign in or create an account')}" aria-label="${LL('Anmelden oder Konto erstellen', 'Sign in or create an account')}">${icon('user')}<span>${LL('Anmelden', 'Sign in')}</span></button>`));
   function askNewPassword() {
     const m = openModal(`${modalHead(LL('Neues Passwort', 'New password'))}<form class="modal-body cloud-form" id="np-form"><p>${LL('Angemeldet als', 'Signed in as')} <b>${esc(session?.user?.email || '')}</b></p>
       <input class="input" name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="${LL('Neues Passwort (mind. 8 Zeichen)', 'New password (at least 8 characters)')}">
@@ -340,6 +400,7 @@ const CLOUD = (() => {
     if (f) bindForm(f, async () => { refreshSection(); if (window.STATIC) location.reload(); else { await sync(true); refreshSection(); } });
   }
   SETTINGS_SECTIONS.unshift({
+    tab: 'account',
     html: () => `<div class="field"><span>${LL('Konto & Sync', 'Account & sync')}</span><div id="cloud-sec" class="cloud-sec">${sectionInner()}</div></div>`,
     save: () => {},
   });
@@ -351,16 +412,17 @@ const CLOUD = (() => {
     if (!session) return '<span id="cloud-foot" hidden></span>';
     const t = state.error ? LL('Abgleich fehlgeschlagen: ', 'Sync failed: ') + state.error
       : state.busy ? LL('Gleicht ab …', 'Syncing …') : state.at ? `${LL('Konto abgeglichen', 'Account synced')} ${time(state.at)}` : LL('Konto', 'Account');
-    return `<button id="cloud-foot" class="foot-link cloud-foot ${state.error ? 'bad' : ''} ${state.busy ? 'busy' : ''}" data-action="settings" title="${esc(t)}">${icon('cloud')}</button>`;
+    return `<button id="cloud-foot" class="foot-link cloud-foot ${state.error ? 'bad' : ''} ${state.busy ? 'busy' : ''}" data-action="settings" data-tab="account" title="${esc(t)}">${icon('cloud')}</button>`;
   }
   SIDEBAR_FOOT.unshift(footHtml);
 
   Object.assign(ACTIONS, {
     'cloud-sync': async () => { await sync(true); refreshSection(); },
+    'cloud-signin': () => openSignIn(),
     'cloud-copy': () => copy(WEB_URL),
-    'cloud-out': () => askConfirm({ title: LL('Abmelden?', 'Sign out?'), text: window.STATIC ? '' : LL('Die Daten auf diesem PC bleiben erhalten, werden aber nicht mehr abgeglichen.', 'The data on this PC stays, but is no longer synced.'), ok: LL('Abmelden', 'Sign out'), danger: false }, async () => {
+    'cloud-out': () => askConfirm({ title: LL('Abmelden?', 'Sign out?'), text: window.STATIC ? (pending ? LL('Es gibt noch nicht gespeicherte Änderungen – sie gehen beim Abmelden verloren.', 'Some changes are not saved yet – they are lost when you sign out.') : LL('Deine Daten bleiben im Konto.', 'Your data stays in your account.')) : LL('Die Daten auf diesem PC bleiben erhalten, werden aber nicht mehr abgeglichen.', 'The data on this PC stays, but is no longer synced.'), ok: LL('Abmelden', 'Sign out'), danger: false }, async () => {
       await signOut();
-      if (window.STATIC) location.reload(); else { refreshSection(); renderSidebar(); }
+      if (window.STATIC) { pending = false; localStorage.removeItem(UNSAVED); localStorage.removeItem(CLASH); location.reload(); } else { refreshSection(); render(); }
     }),
   });
 
@@ -379,10 +441,13 @@ const CLOUD = (() => {
 
   return {
     get user() { return session?.user || null; },
-    ready, pull, pullVersion, save, uploadImage, imgUrl, sync,
+    ready, hash, pull, pullVersion, save, uploadImage, imgUrl, sync,
     afterSave: () => { if (session && !window.STATIC) schedule(); },
     check: () => { if (session && !window.STATIC && Date.now() - state.at > 45_000) sync(); },
-    cache: { get: () => { try { return JSON.parse(localStorage.getItem(CKEY)); } catch { return null; } }, set: (data, version) => { try { localStorage.setItem(CKEY, JSON.stringify({ data, version })); } catch { /* voll */ } } },
+    cache,
+    // Feedback (feedback.js): Funktion/Tabelle direkt aufrufen. anon = geht auch ohne Anmeldung
+    rpc: async (fn, body = {}, anon = false) => req('/rest/v1/rpc/' + fn, { method: 'POST', body, auth: !anon || !!(await token()) }),
+    rest: (path, opt) => req('/rest/v1/' + path, opt),
     proxy: async (params) => req('/functions/v1/poe2-proxy?' + new URLSearchParams(params)),
   };
 })();

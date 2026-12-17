@@ -192,9 +192,9 @@ class SkillTree:
         latest = self._latest()
         if latest is None:
             if self.line:
-                raise RuntimeError(f"Baum {self.line} ist bei GitHub nicht zu finden (oder offline)")
+                raise RuntimeError(f"Tree {self.line} not found on GitHub (or offline)")
             if not force:
-                raise RuntimeError("GitHub nicht erreichbar")
+                raise RuntimeError("could not reach GitHub")
             latest = {"sha": "main", "label": "", "date": time.strftime("%Y-%m-%d")}
         if not force and latest["sha"] == src.get("sha") and self.compact.exists():
             self._save_source({**src, "checked": time.time()})

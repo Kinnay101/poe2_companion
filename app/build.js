@@ -19,12 +19,50 @@ function normIv(iv) {
 }
 const ivToFile = (ivs) => ivs?.length === 1 ? (ivs[0][1] >= 100 ? ivs[0][0] : ivs[0]) : undefined;
 
+/** Ab welchem Charakter-Level lässt sich ein Gem der Stufe n benutzen? (Index = Gem-Stufe) */
+const GEM_REQ = [0, 1, 3, 6, 10, 14, 18, 22, 26, 31, 36, 41, 46, 52, 58, 64, 66, 72, 78, 84, 90];
+/** Mobalytics schreibt an jedes Item/Gem „ab Level <Anforderung>“. Das ist keine Planung → weglassen, echte Bereiche bleiben. */
+function planIv(iv, req) {
+  const ivs = normIv(iv);
+  return ivs && ivs[0][1] >= 100 && ivs[0][0] <= (req || 1) ? null : ivs;
+}
+const gemReq = (id) => GEM_REQ[parseInt(String(ITEMDB?.gems?.[id]?.[11]?.p?.find((x) => x[0] === 'level')?.[1] || '').replace(/\D*/, ''), 10) || 0] || 1;
+
+/** additional_text eines Items. Mobalytics: erste Zeile Grundtyp, darunter nummerierte Mods („1. +20 to maximum Life“) → Item; sonst null (= Notiz) */
+function parseSlotText(text, unique) {
+  const lines = stripMarkup(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean), num = /^\d+\.\s+/;
+  const mods = lines.filter((l) => num.test(l)).map((l) => ({ t: l.replace(num, ''), k: 'mod' }));
+  const rest = lines.filter((l) => !num.test(l));
+  const first = rest[0] || '', known = ITEMDB?.bases?.find((b) => b[0].toLowerCase() === first.toLowerCase());
+  if (!mods.length && !known) return null;
+  if (first && (known || !unique)) rest.shift();
+  return { base: known ? known[0] : unique ? '' : first, mods, rarity: unique ? 'unique' : mods.length > 2 ? 'rare' : mods.length ? 'magic' : 'normal', note: rest.join('\n'), req: known?.[6] };
+}
+
+/** Vor 15.12.2026 importierte Build-Dateien nachbessern (Items standen nur als Notiz da, Waffenset-Punkte falsch zugeordnet) */
+const IMPORT_REV = 2;
+function upgradeImport(p) {
+  if (!p?.meta?.raw || p.meta.rev >= IMPORT_REV || !ITEMDB || !TREE.sid || planLine(p) !== TREE.line) return false;
+  p.meta.rev = IMPORT_REV;
+  if (!p.meta.raw.passives) return true;
+  let fresh;
+  try { fresh = buildToPlan(p.meta.raw, p.meta.file || '').plan; } catch { return true; }
+  if (fresh.ws) { p.ws = Object.fromEntries(Object.entries(fresh.ws).filter(([id]) => p.nodes.includes(id))); p.nodes = connectOrder(p); }
+  for (const [k, it] of Object.entries(fresh.gear || {})) {   // selbst eingetragene Items bleiben
+    const old = p.gear?.[k];
+    if (!old || (!old.name && !old.base && !old.mods?.length) || (!old.art && old.name === it.name)) (p.gear ||= {})[k] = it;
+  }
+  const clean = (g) => { if (g.lv && !planIv(g.lv[0], gemReq(g.id))) delete g.lv; };
+  for (const sk of p.skills || []) { clean(sk); (sk.supports || []).forEach(clean); }
+  return true;
+}
+
 /* ------------------------------------------------------------ Build → Plan */
 function buildToPlan(build, file = '') {
   if (!build || typeof build !== 'object' || !Array.isArray(build.passives || []) || typeof build.name !== 'string') {
     throw new Error(L('Das ist keine gültige Build-Datei.', 'That is not a valid build file.'));
   }
-  const nodes = [], lv = {}, ws = {}, notes = {};
+  const nodes = [], lv = {}, ws = {}, sets = {}, notes = {};
   let unknown = 0;
   for (const entry of build.passives || []) {
     const o = typeof entry === 'string' ? { id: entry } : entry || {};
@@ -33,9 +71,12 @@ function buildToPlan(build, file = '') {
     if (!nodes.includes(id)) nodes.push(id);
     const iv = normIv(o.level_interval);
     if (iv) (lv[id] ||= []).push(...iv);
-    if (o.weapon_set === 1 || o.weapon_set === 2) ws[id] = o.weapon_set;
+    (sets[id] ||= []).push(o.weapon_set === 1 || o.weapon_set === 2 ? o.weapon_set : 0);
     if (o.additional_text) notes[id] = stripMarkup(o.additional_text);
   }
+  // Waffenset: Mobalytics führt Knoten mehrfach auf (am Ende alle Attribut-Knoten nochmal ohne Set) → der erste Eintrag gilt;
+  // in beiden Sets = kostet dasselbe wie ein normaler Punkt
+  for (const [id, list] of Object.entries(sets)) if (list[0] && !list.some((x) => x && x !== list[0])) ws[id] = list[0];
   // Ein Knoten ohne Bereich gilt immer – dann keine Bereiche für ihn speichern
   for (const entry of build.passives || []) {
     const o = typeof entry === 'string' ? { id: entry } : entry || {};
@@ -49,14 +90,14 @@ function buildToPlan(build, file = '') {
     const start = [...TREE.nodes.values()].find((n) => n.k === 'start' && [...TREE.adj.get(n.id)].some((nb) => set.has(nb)));
     cls = TREE.data.classes.find((c) => start?.c?.includes(c.idx)) || TREE.data.classes[0];
   }
-  const asc = cls.asc.find((a) => a.id === build.ascendancy)?.id || cls.asc[0]?.id || null;
+  const asc = (build.ascendancy && (cls.asc.find((a) => a.id === build.ascendancy) || cls.asc[0])?.id) || null;   // null = noch keine Aszendenz
   const skills = (build.skills || []).map((sk) => {
     const o = typeof sk === 'string' ? { id: sk } : sk || {};
     return {
-      id: o.id, lv: normIv(o.level_interval), text: stripMarkup(o.additional_text),
+      id: o.id, lv: planIv(o.level_interval, gemReq(o.id)), text: stripMarkup(o.additional_text),
       supports: (o.support_skills || []).map((su) => {
         const x = typeof su === 'string' ? { id: su } : su || {};
-        return { id: x.id, lv: normIv(x.level_interval), text: stripMarkup(x.additional_text) };
+        return { id: x.id, lv: planIv(x.level_interval, gemReq(x.id)), text: stripMarkup(x.additional_text) };
       }),
     };
   });
@@ -64,17 +105,18 @@ function buildToPlan(build, file = '') {
   for (const sl of build.inventory_slots || []) {
     const key = slotKey(sl);
     if (!key || gear[key]) continue;
-    const it = { name: sl.unique_name || '', base: '', rarity: sl.unique_name ? 'unique' : 'normal', mods: [], note: stripMarkup(sl.additional_text), iid: sl.inventory_id };
+    const t = parseSlotText(sl.additional_text, !!sl.unique_name);
+    const it = { name: sl.unique_name || '', base: t?.base || '', rarity: sl.unique_name ? 'unique' : t?.rarity || 'normal', mods: t?.mods || [], note: t ? t.note : stripMarkup(sl.additional_text), iid: sl.inventory_id };
     if (sl.slot_x != null) it.sx = sl.slot_x;
-    const iv = normIv(sl.level_interval);
+    const iv = planIv(sl.level_interval, t?.req);
     if (iv) it.lv = iv;
-    if (it.name) Object.assign(it, findArt(it));
+    if (it.name || it.base) Object.assign(it, findArt(it));
     gear[key] = it;
   }
   const plan = {
     id: uid(), name: build.name.trim() || file.replace(/\.build$/, '') || L('Importierter Build', 'Imported build'),
     cls: cls.idx, asc, nodes, created: now(), updated: now(),
-    meta: { author: build.author || '', link: build.link || '', desc: stripMarkup(build.description), file, raw: build },
+    meta: { author: build.author || '', link: build.link || '', desc: stripMarkup(build.description), file, raw: build, rev: IMPORT_REV },
   };
   if (Object.keys(lv).length) plan.lv = lv;
   if (Object.keys(ws).length) plan.ws = ws;
@@ -191,8 +233,13 @@ async function parsePlanCode(code) {
     return { plan: { id: uid(), name: j.n || L('Importierter Plan', 'Imported plan'), tv: TREE.line, cls: j.c, asc: j.a, nodes, updated: now() }, unknown: (j.p || []).length - nodes.length };
   }
   if (code.startsWith('{')) return fileToPlan(JSON.parse(code));   // Inhalt einer .build-Datei
+  if (/^(www\.)?(poe\.ninja|pobb\.in|pastebin\.com)\//i.test(code)) code = 'https://' + code;   // ohne https:// kopiert
   if (/^(https?:\/\/|pob2:)/i.test(code)) {   // pobb.in / pastebin / poe.ninja → Server holt den PoB-Code
     code = ninjaLink(code);
+    if (/^https?:\/\/(www\.)?poe\.ninja\/poe2\/(profile|builds)\//i.test(code) && !ninjaChar(code)) {
+      throw new Error(L('In diesem poe.ninja-Link steckt kein Charakter. Öffne dort erst den Charakter und kopiere dann den Link der Seite.',
+        'This poe.ninja link has no character in it. Open the character there first, then copy the link of that page.'));
+    }
     const res = await parsePoB(await fetchPoB(code));
     const ch = ninjaChar(code);
     if (ch) {   // poe.ninja-Charakter: Quelle merken → „Aktualisieren“ (poe.ninja holt den Charakter regelmäßig neu)
@@ -217,14 +264,21 @@ const POB_SLOTS = { 'Weapon 1': 'Weapon1', 'Weapon 2': 'Offhand1', 'Weapon 1 Swa
 async function fetchPoB(url) {
   const r = await fetch('api/pob?url=' + encodeURIComponent(url));
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || L('Laden fehlgeschlagen', 'Download failed'));
+  if (!r.ok) {
+    const e = j.error || '';   // PC-Server meldet auf Englisch, der Proxy der Handy-Version auf Deutsch
+    throw new Error(/doesn.t know|kennt diesen/.test(e) ? L('poe.ninja kennt diesen Charakter nicht (mehr).', 'poe.ninja doesn’t know this character (any more).')
+      : /only links|nur links/i.test(e) ? L('Nur Links von pobb.in, pastebin.com oder poe.ninja.', 'Only links from pobb.in, pastebin.com or poe.ninja.') : e || L('Laden fehlgeschlagen', 'Download failed'));
+  }
   return j.code;
 }
 /** poe.ninja-Profilseite (poe2/profile/<account>/<liga>/character/<name>, seit 1.0) → Charakterseite (poe2/builds/<liga>/character/<account>/<name>).
+ *  Auch aus anderen Seitensprachen (poe.ninja/de/poe2/…) und vom PoB-Knopf der Profilseite (pob2://poeninja/profile/code/<account>/<liga>/<name>).
  *  So versteht auch die Handy-Version (Supabase-Proxy) den Link, und gespeicherte Quellen haben eine Form. Andere Links bleiben. */
 function ninjaLink(url) {
-  const m = String(url).trim().match(/^https?:\/\/(?:www\.)?poe\.ninja\/poe2\/profile\/([^/?#]+)\/([^/?#]+)\/character\/([^/?#]+)/i);
-  return m ? `https://poe.ninja/poe2/builds/${m[2]}/character/${m[1]}/${m[3]}` : String(url).trim();
+  url = String(url).trim().replace(/^(https?:\/\/(?:www\.)?poe\.ninja)\/[a-z]{2}(?:-[a-z]{2,4})?\/(?=poe2\/)/i, '$1/');
+  const m = url.match(/^https?:\/\/(?:www\.)?poe\.ninja\/poe2\/profile\/([^/?#]+)\/([^/?#]+)\/character\/([^/?#]+)/i)
+    || url.match(/^pob2:\/*poeninja\/+profile\/code\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)/i);
+  return m ? `https://poe.ninja/poe2/builds/${m[2]}/character/${m[1]}/${m[3]}` : url;
 }
 /** Path of Building (PoE2) mit dem poe.ninja-Charakter eines Builds öffnen – nur PC (Server startet pob2://poeninja/…) */
 async function openInPoB(p) {
@@ -240,7 +294,7 @@ function ninjaChar(url) {
   try { return m ? decodeURIComponent(m[1]) : ''; } catch { return m[1]; }
 }
 
-/** Build von seiner Quelle (poe.ninja) neu laden: Baum, Aszendenz, Waffensets, Gems, Ausrüstung. Name, Notizen, Stichworte, Atlas bleiben.
+/** Build von seiner Quelle (poe.ninja) neu laden: Baum, Aszendenz, Waffensets, Gems, Ausrüstung, Werte. Name, Notizen, Stichworte, Atlas bleiben.
  *  Gibt zurück, ob sich etwas geändert hat. */
 async function refreshBuild(p) {
   const src = p.meta?.src;
@@ -256,9 +310,11 @@ async function refreshBuild(p) {
     if (src.lv && lv && src.lv !== lv && p.name.includes(`Lv ${src.lv}`)) p.name = p.name.replace(`Lv ${src.lv}`, `Lv ${lv}`);
     p.updated = now();
   }
+  const vals = (s) => JSON.stringify(s ? { ...s, at: 0 } : null), newStats = vals(plan.stats) !== vals(p.stats);
+  if (plan.stats) p.stats = plan.stats; else delete p.stats;
   p.meta.src = { ...src, at: now(), lv: lv || src.lv };
   persist();
-  return changed;
+  return changed || newStats;
 }
 
 async function parsePoB(code) {
@@ -291,7 +347,7 @@ async function parsePoB(code) {
     const start = [...TREE.nodes.values()].find((n) => n.k === 'start' && [...TREE.adj.get(n.id)].some((nb) => set.has(nb)));
     cls = TREE.data.classes.find((c) => start?.c?.includes(c.idx)) || TREE.data.classes[0];
   }
-  const asc = cls.asc.find((a) => a.id === ascId || a.name === ascName)?.id || cls.asc[0]?.id || null;
+  const asc = cls.asc.find((a) => a.id === ascId || a.name === ascName)?.id || null;   // null = Charakter hat noch keine Aszendenz
 
   // Gems: aktives Skill-Set, pro Gruppe der erste aktive Skill + Supports
   const skillsEl = kids(root, 'Skills')[0];
@@ -299,14 +355,18 @@ async function parsePoB(code) {
   const groups = sets.length ? kids(pick(sets, skillsEl?.getAttribute('activeSkillSet')), 'Skill') : kids(skillsEl, 'Skill');
   const skills = [];
   for (const g of groups) {
-    if (g.getAttribute('source')) continue;   // von Items gewährte Skills
     const gems = kids(g, 'Gem').map((x) => x.getAttribute('gemId')).filter((id) => id && ITEMDB?.gems?.[id]);
     const act = gems.filter((id) => gemData(id).kind !== 's'), sup = gems.filter((id) => gemData(id).kind === 's');
     if (!act.length) continue;
+    // Von Items/Aszendenz/Waffe gewährte Skills nur, wenn Supports drin stecken (z. B. Shrapnel Trap, das eine Waffe auslöst:
+    // die Supports stehen in der Gruppe „Default Attack“, der Skill daneben noch einmal ohne)
+    if (g.getAttribute('source') && !sup.length) continue;
     const label = g.getAttribute('label') || '';
     act.forEach((id, k) => {
       const sups = k ? [] : sup.map((x) => ({ id: x }));
-      if (!sups.length && skills.some((x) => x.id === id)) return;   // gleicher Skill nochmal ohne Supports (z. B. zweites Waffenset)
+      const same = skills.find((x) => x.id === id);
+      if (same && !sups.length) return;   // gleicher Skill nochmal ohne Supports (z. B. zweites Waffenset)
+      if (same && !same.supports.length) { same.supports = sups; return; }
       skills.push({ id, ...(label && !k ? { text: label } : {}), supports: sups });
     });
   }
@@ -334,7 +394,40 @@ async function parsePoB(code) {
   if (Object.keys(gear).length) plan.gear = gear;
   const notes = (kids(root, 'Notes')[0]?.textContent || '').replace(/\^x[0-9A-Fa-f]{6}|\^\d/g, '').trim();   // PoB-Farbcodes raus
   if (notes) plan.notes = notes;
+  const stats = parsePoBStats(build, groups, kids);
+  if (stats) plan.stats = stats;
   return { plan, unknown: raw.filter((id) => !TREE.nodes.has(id)).length, repaired };
+}
+
+/** Von Path of Building berechnete Werte (<PlayerStat>/<MinionStat>/<FullDPSSkill> im <Build>); Schaden gibt es nur für den Hauptskill.
+ *  → {at, v: {<PoB-Name>: Zahl}, main?: Gem-ID, minion?: {…}, full?: [[Skill, DPS]]} */
+const POB_STATS = ['Str', 'Dex', 'Int', 'EffectiveMovementSpeedMod', 'EnduranceChargesMax', 'FrenzyChargesMax', 'PowerChargesMax',
+  'Life', 'EnergyShield', 'Ward', 'Mana', 'Spirit', 'Armour', 'PhysicalDamageReduction', 'Evasion', 'EvadeChance', 'DeflectChance', 'EffectiveBlockChance',
+  'FireResist', 'ColdResist', 'LightningResist', 'ChaosResist', 'TotalEHP',
+  'PhysicalMaximumHitTaken', 'FireMaximumHitTaken', 'ColdMaximumHitTaken', 'LightningMaximumHitTaken', 'ChaosMaximumHitTaken',
+  'LifeRegenRecovery', 'ManaRegenRecovery', 'EnergyShieldRegenRecovery',
+  'AverageDamage', 'TotalDPS', 'TotalDotDPS', 'FullDPS', 'Speed', 'CritChance', 'CritMultiplier', 'HitChance', 'AreaOfEffectRadiusMetres'];
+function parsePoBStats(build, groups, kids) {
+  const read = (tag, names) => {
+    const out = {};
+    for (const el of kids(build, tag)) {
+      const k = el.getAttribute('stat'), v = parseFloat(el.getAttribute('value'));
+      if (names.includes(k) && Number.isFinite(v)) out[k] = Math.round(v * 100) / 100;
+    }
+    return out;
+  };
+  const v = read('PlayerStat', POB_STATS);
+  if (!v.Life) return null;   // Code ohne berechnete Werte
+  const out = { at: now(), v };
+  const g = groups[(+build.getAttribute('mainSocketGroup') || 1) - 1];
+  const act = g ? kids(g, 'Gem').map((x) => x.getAttribute('gemId')).filter((id) => id && ITEMDB?.gems?.[id] && gemData(id).kind !== 's') : [];
+  const main = act[(+g?.getAttribute('mainActiveSkill') || 1) - 1] || act[0];
+  if (main) out.main = main;
+  const minion = read('MinionStat', ['AverageDamage', 'TotalDPS', 'Life']);
+  if (minion.TotalDPS) out.minion = minion;
+  const full = kids(build, 'FullDPSSkill').map((el) => [el.getAttribute('stat') || '', Math.round(parseFloat(el.getAttribute('value')))]).filter((x) => x[0] && x[1] > 0);
+  if (full.length) out.full = full;
+  return out;
 }
 
 /** Item-Rohtext aus PoB: „Rarity: RARE“, Name, Grundtyp, „Schlüssel: Wert“-Zeilen, „Implicits: n“, dann Mods mit {…}-Präfixen */
@@ -358,9 +451,14 @@ function parsePoBItem(text) {
     return t ? { t, k } : null;
   }).filter(Boolean);
   const it = { name: two ? name : (rarity === 'magic' ? name : ''), base: two ? base : name, rarity, mods };
-  const runes = rest.slice(0, ii >= 0 ? ii : rest.length).filter((l) => /^Rune:\s*\S/i.test(l)).map((l) => l.replace(/^Rune:\s*/i, ''));   // „Rune: Greater Iron Rune“
+  const runes = rest.slice(0, ii >= 0 ? ii : rest.length).filter((l) => /^Rune:\s*(?!None$)\S/i.test(l)).map((l) => l.replace(/^Rune:\s*/i, ''));   // „Rune: Greater Iron Rune“
   const sockets = (rest.find((l) => /^Sockets:/i.test(l)) || '').replace(/^Sockets:\s*/i, '').split(/\s+/).filter(Boolean).length;
   if (runes.length) it.runes = runes;
+  if (rarity !== 'normal' || ii >= 0) it.q = +(rest.find((l) => /^Quality:\s*\+?\d+/i.test(l)) || '0').match(/\d+/)[0];   // Qualität und nötiges Level für die Item-Werte
+  const req = rest.find((l) => /^LevelReq:\s*\d+/i.test(l));
+  if (req) it.rq = +req.match(/\d+/)[0];
+  const il = rest.find((l) => /^Item Level:\s*\d+/i.test(l));
+  if (il) it.il = +il.match(/\d+/)[0];
   if (sockets) it.sockets = sockets;
   if (rarity === 'normal') it.name = '';
   Object.assign(it, findArt(it));
@@ -368,23 +466,69 @@ function parsePoBItem(text) {
 }
 
 /* ------------------------------------------------------------ Übernehmen */
+let importFor = null;   // Build, für den ein Guide importiert wird (Reiter „Guide“), sonst null
+let importReplace = null;   // Build, der durch den Import ersetzt wird („Neue Version einspielen“), sonst null
+/** Gleiche Datei nochmal geladen? Name ohne „ (1)“ vom Browser; dazu muss der Build-Name passen – Mobalytics gibt allen Varianten eines Guides denselben Dateinamen */
+const fileKey = (p) => (p.meta?.file ? `${p.meta.file.replace(/( ?\(\d+\))+(?=\.build$)/i, '')}|${p.meta.raw?.name || ''}` : null);
+/** Neue Fassung eines Builds: alles, was der Nutzer selbst eingetragen hat, bleibt */
+function keepOwn(plan, old) {
+  const raw = old.meta?.raw;
+  for (const k of ['id', 'guide', 'isGuide', 'fav', 'ord', 'created', 'logChar']) if (old[k] != null) plan[k] = old[k];
+  if (raw ? old.name !== raw.name.trim() : !/\(PoB\)$/.test(old.name)) plan.name = old.name;   // selbst umbenannt
+  if (old.tags?.length) plan.tags = old.tags;
+  for (const k of ['notes', 'gearNotes', 'gemNotes']) if (typeof old[k] === 'string' && old[k].trim()) plan[k] = old[k];
+  for (const k of ['link', 'author']) if (old.meta?.[k] && (!plan.meta?.[k] || old.meta[k] !== (raw?.[k] || ''))) plan.meta = { ...(plan.meta || {}), [k]: old.meta[k] };
+}
+/** Was hat sich gegenüber der alten Fassung geändert? '' = nichts */
+function planChanges(old, plan) {
+  const added = plan.nodes.filter((id) => !old.nodes.includes(id)).length, gone = old.nodes.filter((id) => !plan.nodes.includes(id)).length;
+  const diff = (a, b) => [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k) !== b.get(k)).length;
+  const gems = (p) => new Map((p.skills || []).map((s) => [s.id, JSON.stringify([s.lv, s.text, s.supports])]));
+  const items = (p) => new Map(Object.entries(p.gear || {}).map(([k, it]) => [k, JSON.stringify([it.name, it.base, it.rarity, it.note, (it.mods || []).filter((m) => m.k !== 'rune').map((m) => m.t)])]));
+  const g = diff(gems(old), gems(plan)), i = diff(items(old), items(plan));
+  const out = [added && L(`${added} Knoten neu`, `${added} nodes added`), gone && L(`${gone} Knoten weg`, `${gone} nodes removed`),
+    g && L(`${g} ${g === 1 ? 'Gem' : 'Gems'} geändert`, `${g} ${g === 1 ? 'gem' : 'gems'} changed`), i && L(`${i} ${i === 1 ? 'Item' : 'Items'} geändert`, `${i} ${i === 1 ? 'item' : 'items'} changed`)].filter(Boolean);
+  if (!out.length && JSON.stringify([planLine(old), old.cls, old.asc, old.ws || {}, old.lv || {}, old.meta?.desc || '']) !== JSON.stringify([planLine(plan), plan.cls, plan.asc, plan.ws || {}, plan.lv || {}, plan.meta?.desc || ''])) out.push(L('Details geändert', 'details changed'));
+  return out.join(', ');
+}
 function addPlan({ plan, unknown, repaired }) {
-  // gleicher Dateiname aus dem Spielordner → bestehenden Plan aktualisieren statt doppelt anlegen
-  const old = plan.meta?.file && D.trees.find((t) => t.meta?.file === plan.meta.file);
+  const target = importFor && D.trees.find((t) => t.id === importFor);
+  // „Neue Version einspielen“ bzw. gleiche Datei nochmal → bestehenden Plan aktualisieren statt doppelt anlegen
+  const wanted = importReplace && D.trees.find((t) => t.id === importReplace), replace = !!wanted;
+  const old = wanted || (fileKey(plan) && D.trees.find((t) => fileKey(t) === fileKey(plan))), before = old && clone(D);
+  importReplace = null;
   if (plan.atlasCode) { const a = ATLAS.fromCode(plan.atlasCode); (D.atlas ||= []).push(a); plan.atlas = a.id; }
   else if (old?.atlas) plan.atlas = old.atlas;
   delete plan.atlasCode;
   plan.tv ||= TREE.line;
   if (TREE.adj && planLine(plan) === TREE.line) plan.nodes = connectOrder(plan);   // ältere Codes: Weg rückwärts gespeichert
-  if (old) { plan.id = old.id; D.trees[D.trees.indexOf(old)] = plan; } else D.trees.push(plan);
+  if (!replace && view.type === 'builds' && BUILDS.kind === 'guide') plan.isGuide = true;   // unter „Guides“ importiert
+  for (const [k, it] of Object.entries(plan.gear || {})) {   // Build-Dateien enthalten keine Runen: selbst eingetragene behalten
+    const was = old?.gear?.[k];
+    if (was?.runes?.length && !it.runes && was.base === it.base && was.name === it.name) applyRunes(it, was.runes);
+  }
+  const fileName = plan.name, changes = old && planChanges(old, plan);
+  if (old) { const guide = plan.isGuide; keepOwn(plan, old); if (guide) plan.isGuide = true; D.trees[D.trees.indexOf(old)] = plan; } else D.trees.push(plan);
+  const undo = () => { const u = undoTo(before); return { ...u, fn: () => { embedUnmount(); u.fn(); } }; };
+  const extra = (unknown ? L(` ${unknown} Knoten passen nicht zum aktuellen Baum (anderer Spielstand?).`, ` ${unknown} nodes don’t match the current tree (different game version?).`) : '')
+    + (repaired ? L(` ${repaired} Knoten ergänzt, damit der Baum zusammenhängt (Baum hat sich seit dem Build geändert).`, ` ${repaired} nodes added to keep the tree connected (the tree changed since this build).`) : '');
+  if (replace) {   // man bleibt, wo man ist (Liste, Guide selbst oder Reiter „Guide“)
+    const other = plan.name !== fileName && fileName !== (old.meta?.raw?.name.trim() || fileName) ? L(` Der Build in der Datei heißt „${fileName}“.`, ` The build in the file is called “${fileName}”.`) : '';
+    importFor = null;
+    embedUnmount(); persist(); closeModal(); render();
+    toast((changes ? L(`„${plan.name}“ aktualisiert: ${changes}.`, `“${plan.name}” updated: ${changes}.`) : L(`„${plan.name}“ ist schon auf diesem Stand – keine Änderung.`, `“${plan.name}” already matches this version – nothing changed.`)) + other + extra, { ...(changes ? undo() : {}), ms: 12000 });
+    return;
+  }
   TREE.planId = plan.id;
   TREE.level = plan.lv ? 1 : null; TREE.follow = false;
+  importFor = null;
+  const asGuide = target && target.id !== plan.id;
+  if (asGuide) { linkGuide(target, plan.id); TREE.level = null; }   // Guide: gleich der fertige Baum, nicht Level 1
   persist(); closeModal();
-  BUILDS.tab = 'overview'; setView({ type: 'builds', id: plan.id });
-  toast(L(`„${plan.name}“ ${old ? 'aktualisiert' : 'importiert'}: ${plan.nodes.length} Knoten${plan.skills ? `, ${plan.skills.length} Gems` : ''}.`,
-    `“${plan.name}” ${old ? 'updated' : 'imported'}: ${plan.nodes.length} nodes${plan.skills ? `, ${plan.skills.length} gems` : ''}.`)
-    + (unknown ? L(` ${unknown} Knoten passen nicht zum aktuellen Baum (anderer Spielstand?).`, ` ${unknown} nodes don’t match the current tree (different game version?).`) : '')
-    + (repaired ? L(` ${repaired} Knoten ergänzt, damit der Baum zusammenhängt (Baum hat sich seit dem Build geändert).`, ` ${repaired} nodes added to keep the tree connected (the tree changed since this build).`) : ''), { ms: 9000 });
+  BUILDS.tab = asGuide ? 'guide' : 'overview';
+  if (asGuide && view.id === target.id) renderBuilds(); else setView({ type: 'builds', id: asGuide ? target.id : plan.id });
+  toast((old ? L(`„${plan.name}“ war schon da und wurde aktualisiert: ${changes || 'keine Änderung'}.`, `“${plan.name}” already existed and was updated: ${changes || 'no changes'}.`)
+    : L(`„${plan.name}“ importiert: ${plan.nodes.length} Knoten${plan.skills ? `, ${plan.skills.length} Gems` : ''}.`, `“${plan.name}” imported: ${plan.nodes.length} nodes${plan.skills ? `, ${plan.skills.length} gems` : ''}.`)) + extra, { ...(old && changes ? undo() : {}), ms: 9000 });
 }
 
 async function importFile(file) {
@@ -407,12 +551,17 @@ async function importFromGame(name) {
 }
 
 /* ------------------------------------------------------------ Dialoge */
-async function openImport() {
-  const m = openModal(`${modalHead(L('Build importieren', 'Import build'))}
+async function openImport(opts) {
+  importFor = opts?.guideFor || null;
+  const rep = opts?.replace && D.trees.find((t) => t.id === opts.replace);
+  importReplace = rep ? rep.id : null;
+  const m = openModal(`${modalHead(rep ? L('Neue Version einspielen', 'Import new version') : importFor || (view.type === 'builds' && BUILDS.kind === 'guide') ? L('Guide importieren', 'Import guide') : L('Build importieren', 'Import build'))}
     <div class="modal-body">
+      ${rep ? `<div class="bi-replace"><p>${L(`Ersetzt Passivbaum, Gems und Ausrüstung von <b>${esc(rep.name)}</b>. Verknüpfung, eigener Name, Notizen, Stichworte und Favorit bleiben.`, `Replaces the passive tree, gems and equipment of <b>${esc(rep.name)}</b>. Links to your builds, your own name, notes, tags and favourite stay.`)}</p>
+        ${webLink(rep.meta?.link) ? `<a class="btn btn-sm" href="${esc(webLink(rep.meta.link))}" target="_blank" rel="noopener">${icon('external')}${L('Guide-Seite öffnen', 'Open guide page')}</a>` : ''}</div>` : ''}
       <div class="field"><span>${L('Build-Datei (.build)', 'Build file (.build)')}</span>
         <button type="button" class="drop-zone" id="bi-pick">${icon('upload')}
-          <span><b>${L('Datei auswählen', 'Choose file')}</b><small>${L('oder hierher ziehen – z. B. „Download Build File“ von Mobalytics oder poe.ninja', 'or drop it here – e.g. “Download Build File” from Mobalytics or poe.ninja')}</small></span></button>
+          <span><b>${L('Datei auswählen', 'Choose file')}</b><small>${isTouch() ? L('z. B. „Download Build File“ von Mobalytics oder poe.ninja', 'e.g. “Download Build File” from Mobalytics or poe.ninja') : L('oder hierher ziehen – z. B. „Download Build File“ von Mobalytics oder poe.ninja', 'or drop it here – e.g. “Download Build File” from Mobalytics or poe.ninja')}</small></span></button>
         <input type="file" id="bi-file" accept=".build,.json,application/json" hidden></div>
       <div class="field"><span>${L('Aus dem Spielordner', 'From the game folder')}</span><div id="bi-game" class="bi-list muted small">${L('Suche …', 'Searching …')}</div></div>
       <label class="field"><span>${L('Code oder Link', 'Code or link')}</span>
@@ -499,5 +648,7 @@ window.addEventListener('drop', (ev) => {
   const f = [...(ev.dataTransfer?.files || [])].find((x) => /\.build$/i.test(x.name));
   if (!f || view.type !== 'builds' || !TREE.data) return;
   ev.preventDefault();
+  importReplace = null;
+  importFor = view.id && BUILDS.tab === 'guide' ? view.id : null;   // auf den Reiter „Guide“ gezogen
   importFile(f);
 });

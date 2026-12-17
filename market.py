@@ -4,6 +4,7 @@ import json
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -22,7 +23,7 @@ FALLBACK_TYPES = [
     ("Currency", "Currency"), ("Fragments", "Fragments"), ("Abyss", "Abyssal Bones"), ("UncutGems", "Uncut Gems"),
     ("LineageSupportGems", "Lineage Gems"), ("Essences", "Essences"), ("SoulCores", "Soul Cores"), ("Idols", "Idols"),
     ("Runes", "Runes"), ("Ritual", "Omens"), ("Expedition", "Expedition"), ("Delirium", "Liquid Emotions"),
-    ("Breach", "Catalysts"), ("Verisium", "Verisium"),
+    ("Breach", "Catalysts"), ("Verisium", "Verisium"), ("Forgemarks", "Forgemarks & Bloodmarks"),
 ]
 # Deutsche Namen für bekannte Kategorien; neue Kategorien erscheinen mit ihrem englischen Namen
 GERMAN = {
@@ -129,7 +130,7 @@ def _image(path):
 
 def prices(league: str, kind: str):
     if kind not in {t["type"] for t in types()}:
-        raise ValueError("Unbekannte Kategorie")
+        raise ValueError("unknown category")
     q = urllib.parse.urlencode({"league": league, "type": kind})
     data = _get(f"{BASE}/economy/exchange/current/overview?{q}", PRICE_TTL)
     meta = {i["id"]: i for i in data.get("items", [])}
@@ -141,6 +142,7 @@ def prices(league: str, kind: str):
         items.append({
             "id": line["id"],
             "name": info.get("name", line["id"]),
+            "slug": info.get("detailsId"),              # Kennung für den Preisverlauf
             "image": _image(info.get("image")),
             "value": line.get("primaryValue"),          # in Divine Orbs
             "volume": line.get("volumePrimaryValue"),
@@ -150,3 +152,24 @@ def prices(league: str, kind: str):
     core = data.get("core", {})
     return {"league": league, "type": kind, "items": items, "rates": core.get("rates", {}),
             "primary": core.get("primary"), "fetched": int(time.time())}
+
+
+class NoHistory(Exception):
+    """poe.ninja hat zu diesem Item (in dieser Liga) keinen Verlauf."""
+
+
+def history(league: str, kind: str, slug: str):
+    """Preisverlauf eines Items, ein Wert pro Tag und Handelswährung: pairs [{id, history: [[Tag, Kurs, Volumen in Divine]]}]."""
+    if not re.fullmatch(r"[a-z0-9:-]{1,100}", slug) or kind not in {t["type"] for t in types()}:
+        raise ValueError("unknown item")
+    q = urllib.parse.urlencode({"league": league, "type": kind, "id": slug})
+    try:
+        data = _get(f"{BASE}/economy/exchange/current/details?{q}", PRICE_TTL)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise NoHistory() from e
+        raise
+    pairs = [{"id": p["id"], "volume": p.get("volumePrimaryValue") or 0,
+              "history": [[h["timestamp"][:10], h["rate"], h.get("volumePrimaryValue") or 0]
+                          for h in reversed(p.get("history") or []) if h.get("rate")]} for p in data.get("pairs", [])]
+    return {"id": data.get("item", {}).get("id"), "pairs": pairs, "fetched": int(time.time())}

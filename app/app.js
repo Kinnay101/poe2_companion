@@ -10,6 +10,7 @@ const ICONS = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   cards: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/>',
   star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+  message: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>',
   todo: '<path d="M10 6h10M10 12h10M10 18h10"/><path d="m3 6 1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17"/>',
   settings: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   edit: '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
@@ -37,8 +38,14 @@ const ICONS = {
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
   target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/>',
   share: '<path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M12 3v13M7 8l5-5 5 5"/>',
+  expand: '<path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/>',
+  shrink: '<path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/>',
+  cloudOff: '<path d="M7 18a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 1-2M10 4.6a6 6 0 0 1 8 4.9 4 4 0 0 1 2.2 6.4M14 18H7M4 3l17 17"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   cloud: '<path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z"/>',
   skull: '<path d="M12 3a8 8 0 0 0-5 14.2V20h10v-2.8A8 8 0 0 0 12 3z"/><circle cx="9" cy="11" r="1.5"/><circle cx="15" cy="11" r="1.5"/><path d="M10 20v-2M14 20v-2"/>',
+  caretUp: '<path d="M6 15l6-6 6 6"/>',
+  caretDown: '<path d="m6 9 6 6 6-6"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   map: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/>',
   chat: '<path d="M4 5h16v11H8l-4 4z"/>',
@@ -48,12 +55,19 @@ const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">$
 
 /* ================================================================ Sprache */
 /** Text in der eingestellten Sprache: L('Deutsch', 'English') */
-const L = (de, en) => (D?.settings?.lang === 'de' ? de : en);   // Standard Englisch
+const L = (de, en) => tapText(D?.settings?.lang === 'de' ? de : en);   // Standard Englisch
+/** Am Finger „tippen“ statt „klicken“ – gilt für alle Texte aus L(), dort ganz normal „Klicke …“ / “Click …” schreiben */
+const isTouch = () => matchMedia('(pointer: coarse)').matches;
+const tapText = (t) => (/klick|click/i.test(t) && isTouch()
+  ? t.replace(/\b([Kk])lick(e|en)?\b/g, (_, k, e) => (k === 'K' ? 'T' : 't') + 'ipp' + (e || '')).replace(/\b([Cc])lick(ed|ing)?\b/g, (_, c, e) => (c === 'C' ? 'T' : 't') + 'ap' + (e ? 'p' + e : ''))
+  : t);
 const LOCALE = () => L('de-DE', 'en-GB');
 
 /* ================================================================ Helfer */
 const COLORS = ['#d6a84e', '#e0645f', '#5b8def', '#57c28d', '#a77bf3', '#3cc3c3', '#e88a3c', '#e46fb0'];
 const $ = (sel, root = document) => root.querySelector(sel);
+/** Cursor beim Öffnen ins Feld setzen – nur mit Maus/Tastatur: am Handy würde sonst ungefragt die Bildschirmtastatur aufgehen */
+const autoFocus = (el, select = false) => { if (el && !isTouch()) el[select ? 'select' : 'focus'](); };
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const now = () => new Date().toISOString();
@@ -96,19 +110,23 @@ function kindIcon(info) {
   return esc(info.letter || '');
 }
 
-/** Trade-Links: leere Suche/Tausch in der eingestellten Liga öffnen; gespeicherte Suchen optional auf die Liga umbiegen */
+/** Aktuelle Liga: in den Einstellungen gewählt, sonst automatisch die laufende Liga von poe.ninja (loadLeagues() merkt sie sich) */
+const autoLeague = () => localStorage.getItem('poe2c.autoLeague') || '';
+const curLeague = () => D.settings.league || autoLeague();
+
+/** Trade-Links: leere Suche/Tausch in der aktuellen Liga öffnen; gespeicherte Suchen optional auf die Liga umbiegen */
 function effectiveUrl(url) {
   const info = linkInfo(url);
-  const s = D.settings;
+  const s = D.settings, cur = curLeague();
   if (info.kind !== 'trade') return url;
   const u0 = new URL(url), p0 = u0.pathname.split('/').filter(Boolean);
-  const league = encodeURIComponent(s.league || info.league || 'Standard');
+  const league = encodeURIComponent(cur || info.league || 'Standard');
   if (p0[1] !== 'exchange' && p0.length <= 4 && (!p0[1] || p0[1] === 'search')) return `${u0.origin}/trade2/search/poe2/${league}`;   // ohne Suche im Link: Formular leer, nichts wird sofort gesucht
   if (p0[1] === 'exchange' && p0.length <= 4) return `${u0.origin}/trade2/exchange/poe2/${league}`;
-  if (!s.rewriteTrade || !s.league || !info.league || info.league === s.league) return url;
+  if (!s.rewriteTrade || !cur || !info.league || info.league === cur) return url;
   const u = new URL(url);
   const parts = u.pathname.split('/');
-  parts[4] = encodeURIComponent(s.league);
+  parts[4] = encodeURIComponent(cur);
   u.pathname = parts.join('/');
   return u.toString();
 }
@@ -146,6 +164,7 @@ let view = history.state?.view || { type: 'home' };
 localStorage.removeItem('poe2c.view');   // früher gemerkt – wird nicht mehr benutzt
 let query = '';
 let tagFilter = [];   // gewählte Tags (alle müssen passen)
+let quickDrag = null;   // laufendes Verschieben (Schnellzugriff, Build-Liste)
 let tagsOpen = false;   // Tag-Leiste ausgeklappt
 
 function defaultData() {
@@ -177,6 +196,29 @@ function normalize(d) {
   return d;
 }
 
+/* Standard-Links im Schnellzugriff: einmal pro Datenbestand (settings.starter), danach gehören sie dem Nutzer
+   (ändern/löschen bleibt so). Feste IDs und Zeiten, damit zwei Geräte genau dasselbe anlegen (Abgleich). */
+const STARTERS = [
+  ['trade', 'Trade', 'https://www.pathofexile.com/trade2', 'Official trade site', /pathofexile\.com\/trade2(\/search(\/poe2(\/[^/?#]+)?)?)?\/?([?#]|$)/i],
+  ['ninja', 'poe.ninja', 'https://poe.ninja/poe2', 'Builds & economy', /\/\/(www\.)?poe\.ninja(\/[a-z]{2}(-[a-z]{2})?)?(\/poe2)?\/?([?#]|$)/i],
+  ['poe2db', 'PoE2DB', 'https://poe2db.tw/us/', 'Database', /\/\/(www\.)?poe2db\.tw(\/[a-z]{2})?\/?([?#]|$)/i],
+  ['poe2re', 'poe2.re', 'https://poe2.re/', 'Regex for the stash and vendor search', /\/\/(www\.)?poe2\.re(\/|$)/i],
+  ['filterblade', 'FilterBlade', 'https://www.filterblade.xyz/?game=Poe2', 'Loot filters', /\/\/(www\.)?filterblade\.xyz(\/|$)/i],
+];
+/** unveränderter Standard-Link? (zählt beim ersten Konto-Abgleich nicht als eigene Daten) */
+const isStarter = (e) => String(e.id).startsWith('starter-') && e.updated === e.created;
+function addStarters(d) {
+  if (d.settings.starter) return false;
+  const cat = (d.categories.find((c) => c.id === 'tools') || d.categories[0])?.id || null;
+  STARTERS.forEach(([id, title, url, notes, known], i) => {
+    if (d.entries.some((e) => e.links.some((l) => known.test(l.url)))) return;   // hat der Nutzer schon
+    const at = `2026-01-01T12:00:0${STARTERS.length - i}.000Z`;   // absteigend = Reihenfolge in „Neueste zuerst“
+    d.entries.push({ id: 'starter-' + id, title, categoryId: cat, links: [{ label: title, url }], notes, tags: [], pinned: true, images: [], created: at, updated: at });
+  });
+  d.settings.starter = 1;
+  return true;
+}
+
 const catById = (id) => D.categories.find((c) => c.id === id);
 const entryById = (id) => D.entries.find((e) => e.id === id);
 const allTags = () => [...new Set(D.entries.flatMap((e) => e.tags))].sort((a, b) => a.localeCompare(b, LOCALE()));
@@ -195,17 +237,59 @@ function matches(e, q) {
 }
 
 /* ================================================================ Server */
-let saveTimer = null, saving = false, pending = false;
+let saveTimer = null, saving = false, pending = false;   // pending = es gibt Änderungen, die der Server noch nicht bestätigt hat
 
-async function load() {
+/* Ungespeichertes geht nie verloren: vor jedem Speichern liegt der Stand in localStorage und wird erst gelöscht, wenn der
+   Server bestätigt hat. Ohne Verbindung bleibt er dort (auch über einen Neustart) und wird bei Rückkehr, „online“ und jede
+   Minute erneut gesendet. Wurde inzwischen auf einem anderen Gerät etwas geändert, gilt dessen Stand; der eigene liegt dann
+   unter CLASH, bis der Nutzer sich entschieden hat. Solange etwas ungespeichert ist, wird nie neu geladen. */
+const UNSAVED = 'poe2c.unsaved', CLASH = 'poe2c.conflict';
+let account = '';        // Konto, zu dem die geladenen Daten gehören (PC: immer leer)
+let online = true;       // Server bzw. Konto erreichbar
+let saveErr = null;      // Fehlertext, solange ein Speichern fehlgeschlagen und noch nicht nachgeholt ist
+let kept = true;         // ungespeicherter Stand liegt sicher in localStorage
+let saveState = ['ok'];
+let netEl = null;        // offener Hinweis „noch nicht gespeichert“
+const keptGet = (key) => { try { const o = JSON.parse(localStorage.getItem(key)); return o?.uid === account ? o : null; } catch { return null; } };
+function keptSet(key, data) {
+  const s = JSON.stringify({ uid: account, base: version, data });
+  try { localStorage.setItem(key, s); return true; } catch { /* voll → Zwischenspeicher opfern */ }
+  try { localStorage.removeItem('poe2c.cache'); localStorage.setItem(key, s); return true; } catch { return false; }
+}
+const sameData = (a, b) => CLOUD.hash(a) === CLOUD.hash(b);
+const modalOpen = () => !!$('#modal-root').children.length;
+
+async function fetchData() {
   const r = await fetch('api/data');
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || L('Laden fehlgeschlagen', 'Loading failed'));
-  const fresh = j.data == null;
+  return j;
+}
+function useData(j) {
   D = normalize(j.data);
+  const fresh = addStarters(D) || j.data == null;
   version = j.version;
   dataFile = j.file;
+  account = (window.STATIC && CLOUD.user?.id) || '';
   if (fresh) persist();
+}
+
+/** Start: Daten laden; ein ungespeicherter Stand vom letzten Mal gilt weiter */
+async function load() {
+  let j = null, err = null;
+  try { j = await fetchData(); } catch (e) { err = e; }
+  account = (window.STATIC && CLOUD.user?.id) || '';
+  const mine = keptGet(UNSAVED);
+  if (!j && !mine) throw err;
+  if (!j || j.file === 'offline') online = false;
+  if (mine && (!online || mine.base === j.version)) {
+    useData({ data: mine.data, version: mine.base, file: j?.file || 'offline' });
+    persist();
+    return;
+  }
+  useData(j);
+  if (mine) clash(normalize(mine.data));
+  else if (keptGet(CLASH)) clashToast();
 }
 
 function persist() {
@@ -215,78 +299,163 @@ function persist() {
   saveTimer = setTimeout(flush, 350);
 }
 
-async function flush(force = false) {
+async function flush() {
+  clearTimeout(saveTimer);
   if (saving) { saveTimer = setTimeout(flush, 200); return; }
   saving = true; pending = false;
-  const mine = clone(D);
+  kept = keptSet(UNSAVED, D);
   try {
     const r = await fetch('api/data', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: D, base: version, force }),
+      body: JSON.stringify({ data: D, base: version }),
     });
     if (r.status === 409) {
-      await load();
+      const j = await fetchData();
+      if (j.file === 'offline') throw new Error(L('Keine Verbindung', 'No connection'));
+      const mine = clone(D);
+      clearTimeout(saveTimer); pending = false;
+      useData(j);
       render();
-      setSaveState('ok');
-      toast(L('Auf einem anderen Gerät wurde etwas geändert – Daten neu geladen.', 'Something was changed on another device – data reloaded.'), {
-        label: L('Meine Version behalten', 'Keep my version'), ms: 12000,
-        fn: () => { D = mine; render(); saving = false; flush(true); },
-      });
-      return;
+      clash(mine);
+    } else {
+      const j = await r.json();
+      if (!r.ok || j.version == null) throw new Error(j.error || L('Speichern fehlgeschlagen', 'Saving failed'));
+      version = j.version;
+      localStorage.removeItem(UNSAVED);
     }
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error);
-    version = j.version;
+    online = true;
+    const was = saveErr;
+    saveErr = null; netEl?.remove();
+    if (was && r.status !== 409) toast(L('Wieder verbunden – alles gespeichert.', 'Back online – everything is saved.'));
     setSaveState(pending ? 'saving' : 'ok');
     CLOUD.afterSave();
   } catch (err) {
-    setSaveState('error', err.message);
+    pending = true;   // bleibt ungespeichert → syncCheck() versucht es wieder
+    const first = !saveErr;
+    saveErr = err.message || 'error';
+    setSaveState('error', saveErr);
+    if (first) { netEl?.remove(); netEl = toast(netText(), { ms: 6000 }); }
   } finally {
     saving = false;
   }
 }
 
+/** Auf einem anderen Gerät wurde auch etwas geändert: dessen Stand ist jetzt geladen, „mine“ bleibt zur Auswahl liegen */
+function clash(mine) {
+  localStorage.removeItem(UNSAVED);
+  if (sameData(mine, D)) return;   // nur die Antwort auf unser eigenes Speichern ging verloren
+  keptSet(CLASH, mine);
+  clashToast(mine);
+}
+let clashEl = null;
+function clashToast(mine = keptGet(CLASH)?.data) {
+  clashEl?.remove();
+  const done = () => localStorage.removeItem(CLASH);
+  clashEl = toast(L('Auf einem anderen Gerät wurde auch etwas geändert. Du siehst jetzt den Stand von dort.', 'Something was also changed on another device. You now see the version from there.'), {
+    label: L('Meine Version behalten', 'Keep my version'), sticky: true, onClose: done,
+    fn: () => { done(); undoable(L('Deine Version gilt jetzt.', 'Your version is now used.'), () => { D = normalize(mine); }); },
+  });
+}
+
 function setSaveState(state, msg) {
+  saveState = [state, msg];
+  renderTop();
   const el = $('#save-state');
   if (!el) return;
   el.className = 'save-state ' + state;
-  el.textContent = state === 'saving' ? L('Speichert …', 'Saving …') : state === 'error' ? L('Speichern fehlgeschlagen', 'Saving failed') : L('Alles gespeichert', 'All saved');
+  el.textContent = state === 'saving' ? L('Speichert …', 'Saving …') : state === 'error' ? (window.STATIC && kept ? L('Noch nicht gespeichert', 'Not saved yet') : L('Speichern fehlgeschlagen', 'Saving failed')) : L('Alles gespeichert', 'All saved');
   el.title = msg || dataFile;
+}
+
+/** Verbindung da/weg: am PC ist der Hintergrund-Server beendet (Hinweis über der ganzen App), im Web läuft die App weiter */
+function setOnline(on) {
+  online = on;
+  $('#offline').hidden = on || window.STATIC;
+  if (!on) offlineText();
+  renderTop();
+}
+/* Server beendet: Eine Webseite darf kein Programm starten, deshalb meldet der Server einen eigenen Link an (register_wake() in server.py).
+   Der Knopf öffnet ihn und wartet, bis der Server wieder antwortet. */
+let waking = false, wakeFailed = false;
+const canWake = () => !window.STATIC && localStorage.getItem('poe2c.wake') === '1';
+function offlineText() {
+  if (window.STATIC) {
+    $('#offline strong').textContent = L('Keine Verbindung', 'No connection');
+    $('#offline p').textContent = L('Das Konto ist gerade nicht erreichbar. Prüfe die Internetverbindung.', 'Your account cannot be reached right now. Check your internet connection.');
+  } else {
+    $('#offline strong').textContent = waking && canWake() ? L('Companion wird gestartet …', 'Starting the companion …') : L('Companion ist nicht mehr erreichbar', 'Companion is no longer reachable');
+    $('#offline p').textContent = waking ? (canWake() ? L('Falls der Browser fragt, ob er den Companion öffnen darf: erlauben.', 'If the browser asks whether it may open the companion, allow it.') : L('Verbindung wird geprüft …', 'Checking the connection …'))
+      : wakeFailed ? L('Das hat nicht geklappt. Starte den Companion bitte über seine Verknüpfung, dieses Fenster verbindet sich dann von selbst.', 'That did not work. Please start the companion from its shortcut, this window then reconnects by itself.')
+        : canWake() ? (pending || saving ? L('Der Hintergrund-Server wurde beendet. Deine letzte Änderung ist gemerkt und wird nach dem Neustart gespeichert.', 'The background server has stopped. Your last change is kept and is saved after the restart.')
+          : L('Der Hintergrund-Server wurde beendet. Deine Daten sind gespeichert.', 'The background server has stopped. Your data is saved.'))
+          : L('Der Hintergrund-Server wurde beendet. Starte den Companion über die Verknüpfung neu.', 'The background server has stopped. Restart the companion from its shortcut.');
+  }
+  const b = $('#offline [data-action="retry"]');
+  b.disabled = waking;
+  b.innerHTML = waking ? '<span class="spinner"></span>' : canWake() ? `${icon('refresh')}${L('Companion neu starten', 'Restart companion')}` : L('Erneut versuchen', 'Try again');
+}
+async function wake() {
+  if (waking) return;
+  waking = true; wakeFailed = false; offlineText();
+  const alive = async () => { try { return (await fetch('api/ping', { cache: 'no-store', signal: AbortSignal.timeout(1500) })).ok; } catch { return false; } };
+  const start = canWake();
+  let ok = await alive();
+  if (!ok && start) location.href = 'poe2-companion:start';
+  for (let i = 0; !ok && i < (start ? 30 : 3); i++) { await new Promise((r) => setTimeout(r, 1000)); ok = await alive(); }
+  waking = false; wakeFailed = !ok;
+  if (!ok) { offlineText(); return; }
+  if (!pending && !saving && !modalOpen()) { location.reload(); return; }   // frisch laden, falls inzwischen ein Update kam
+  syncCheck();
+}
+const netText = () => (saveErr
+  ? (kept ? L('Noch nicht gespeichert: Deine Änderungen liegen auf diesem Gerät und werden automatisch gesendet, sobald die Verbindung wieder da ist.', 'Not saved yet: your changes are kept on this device and are sent automatically once the connection is back.')
+    : L('Speichern fehlgeschlagen. Bitte die App offen lassen, bis die Verbindung wieder da ist.', 'Saving failed. Please keep the app open until the connection is back.'))
+  : L('Offline: Du siehst den zuletzt geladenen Stand. Änderungen werden später gesendet.', 'Offline: you see the last loaded data. Changes are sent later.'));
+function netHtml() {
+  if (!saveErr && (online || !window.STATIC)) return '';
+  const t = saveErr ? L('Nicht gespeichert', 'Not saved') : 'Offline';
+  return `<button class="top-btn warn" data-action="net-info" title="${esc(t)}" aria-label="${esc(t)}">${icon('cloudOff')}<span>${t}</span></button>`;
 }
 
 async function syncCheck() {
   try {
     const r = await fetch('api/ping', { cache: 'no-store' });
     const j = await r.json();
-    $('#offline').hidden = true;
+    if (!r.ok || j.version == null) throw new Error(j.error);   // Fehlerantwort ist kein neuer Stand
+    if (!window.STATIC) localStorage.setItem('poe2c.wake', j.wake ? '1' : '');
+    wakeFailed = false; setOnline(true);
     CLOUD.check();
-    if (j.version !== version && !pending && !saving && !$('#modal-root').children.length) {
-      await load();
-      render();
-      toast(L('Daten vom anderen Gerät übernommen.', 'Loaded changes from your other device.'));
-    }
+    if (saving || modalOpen()) return;
+    if (pending) { flush(); return; }
+    if (j.version === version) return;
+    const d = await fetchData();
+    if (pending || saving || modalOpen() || d.file === 'offline') return;   // inzwischen etwas geändert → nicht überschreiben
+    useData(d);
+    render();
+    toast(L('Daten vom anderen Gerät übernommen.', 'Loaded changes from your other device.'));
   } catch {
-    $('#offline').hidden = false;
+    setOnline(false);
   }
 }
 
 /* ================================================================ Rendering */
 function setView(v) {
+  BACK.leave();
   view = v;
   tagFilter = []; tagsOpen = false;
-  $('#sidebar').classList.remove('open');
+  sideOpen(false);
   render();
   navPush();
   if (NAV[navArea()]) { delete NAV[navArea()].from; navSave(); navButtons(); }   // normal geöffnet → kein Rücksprung
   $('#content').scrollTop = 0;
-  if (v.type === 'todos') $('[data-form="todo"] input')?.focus();
+  if (v.type === 'todos') autoFocus($('[data-form="todo"] input'));
 }
 
 /* ================================================================ Verlauf (Zurück/Vorwärts)
    Pro Bereich (Seite aus der Seitenleiste) ein eigener Verlauf: Zurück/Vorwärts bleibt immer im
    aktuellen Bereich und springt nie in einen anderen. Seiten mit Zwischenschritten geben ihren
    Zustand mit: PAGES[typ].navGet() → Zustand, navSet(zustand), navRoot() → Startzustand (falls man
-   mitten drin einsteigt); nach jedem Schritt navPush(). Kein Browser-Verlauf mehr, Maustasten 4/5
+   mitten drin einsteigt); nach jedem Schritt navPush(). Kein Browser-Verlauf (nur in der Handy-Version zusätzlich: back.js), Maustasten 4/5
    und Alt+←/→ laufen über navGo(). Verlauf steht in sessionStorage → übersteht F5, neues Fenster = leer. */
 let NAV = (() => { try { return JSON.parse(sessionStorage.getItem('poe2c.nav')) || {}; } catch { return {}; } })();
 const navArea = (v = view) => (v.type === 'cat' ? 'cat:' + v.id : v.type);
@@ -294,7 +463,7 @@ const navState = () => ({ view, sub: PAGES[view.type]?.navGet?.() ?? null });
 const navSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function navSave() {
   sessionStorage.setItem('poe2c.nav', JSON.stringify(NAV));
-  history.replaceState({ view }, '');
+  history.replaceState({ ...history.state, view }, '');
 }
 function navPush() {
   const st = navState();
@@ -310,7 +479,7 @@ function navPush() {
     if (j >= 0) a.i = j;
     else { a.list = [...a.list.slice(0, a.i + 1), st].slice(-50); a.i = a.list.length - 1; }
   }
-  navSave(); navButtons();
+  navSave(); navButtons(); BACK.sync();
 }
 /** Sprung in eine Kategorie von einer Karte aus: „Zurück“ führt am Anfang wieder dorthin, woher man kam */
 function gotoCategory(id) {
@@ -319,13 +488,15 @@ function gotoCategory(id) {
   NAV[navArea()].from = from; navSave(); navButtons();
 }
 function navGo(d) {
+  if (modalDirty()) { leaveModal(); return; }   // erst fragen, statt Eingaben zu verwerfen
+  BACK.leave();
   const a = NAV[navArea()];
   if (d < 0 && a?.i <= 0 && a.from) {   // Rücksprung zur Liste, von der aus die Kategorie geöffnet wurde
     const f = a.from; delete a.from;
     closeModal();
     view = f.view; tagFilter = f.tags || []; tagsOpen = false;
     render(); $('#content').scrollTop = 0;
-    navSave(); navButtons();
+    navSave(); navButtons(); BACK.sync();
     return;
   }
   const st = a?.list[a.i + d];
@@ -336,13 +507,15 @@ function navGo(d) {
   if (st.sub != null) PAGES[view.type]?.navSet?.(st.sub);
   render();
   $('#content').scrollTop = 0;
-  navSave(); navButtons();
+  navSave(); navButtons(); BACK.sync();
 }
 function navButtons() {
   const a = NAV[navArea()];
   const b = $('[data-action="nav-back"]'), f = $('[data-action="nav-fwd"]');
   if (b) b.disabled = !a || (a.i <= 0 && !a.from);
   if (f) f.disabled = !a || a.i >= a.list.length - 1;
+  // Handy: führt der Pfeil oben schon zur Build-Liste, ist der zweite im Build-Kopf überflüssig (style.css)
+  $('#content').classList.toggle('back-is-list', view.type === 'builds' && a?.i > 0 && !a.list[a.i - 1].view.id);
 }
 // Maustasten 4/5 und Alt+←/→: eigener Verlauf statt Browser-Verlauf
 window.addEventListener('mousedown', (ev) => { if (ev.button === 3 || ev.button === 4) ev.preventDefault(); });
@@ -351,9 +524,17 @@ window.addEventListener('keydown', (ev) => {
   if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) { ev.preventDefault(); navGo(ev.key === 'ArrowLeft' ? -1 : 1); }
 });
 
+/** Leuchtende Knöpfe oben rechts (offline, Anmelden, Update) – nur bei Änderung neu zeichnen, sonst startet das Leuchten neu */
+function renderTop() {
+  const el = $('#top-extra'), html = D ? TOPBAR.map((f) => f()).join('') : '';
+  if (el && el._html !== html) { el._html = html; el.innerHTML = html; }
+}
+
 function render() {
+  if (quickDrag) { quickDrag.stale = true; return; }   // beim Ziehen nichts neu zeichnen
   if (view.type === 'cat' && !catById(view.id)) view = { type: 'home' };
   renderShell();
+  renderTop();
   renderSidebar();
   renderContent();
   navButtons();
@@ -371,10 +552,7 @@ function renderShell() {
   $('.menu-btn').title = L('Menü', 'Menu');
   $('[data-action="nav-back"]').title = L('Zurück (Alt+←)', 'Back (Alt+←)');
   $('[data-action="nav-fwd"]').title = L('Vorwärts (Alt+→)', 'Forward (Alt+→)');
-  $('#offline strong').textContent = window.STATIC ? L('Keine Verbindung', 'No connection') : L('Companion ist nicht mehr erreichbar', 'Companion is no longer reachable');
-  $('#offline p').textContent = window.STATIC ? L('Das Konto ist gerade nicht erreichbar. Prüfe die Internetverbindung.', 'Your account cannot be reached right now. Check your internet connection.')
-    : L('Der Hintergrund-Server wurde beendet. Starte den Companion über die Verknüpfung neu.', 'The background server has stopped. Restart the companion from its shortcut.');
-  $('#offline [data-action="retry"]').textContent = L('Erneut versuchen', 'Try again');
+  offlineText();
 }
 
 function renderSidebar() {
@@ -382,22 +560,24 @@ function renderSidebar() {
   const pinned = D.entries.filter((e) => e.pinned).length;
   const nav = (type, label, ic, count, id) => {
     const active = !query && view.type === type && (id == null || view.id === id);
-    return `<button class="nav-item ${active ? 'active' : ''}" data-action="nav" data-type="${type}" ${id ? `data-id="${id}"` : ''}>
+    return `<button class="nav-item ${active ? 'active' : ''}" ${active ? 'aria-current="page"' : ''} data-action="nav" data-type="${type}" ${id ? `data-id="${id}"` : ''}>
       ${icon(ic)}<span>${label}</span>${count != null ? `<span class="count">${count}</span>` : ''}</button>`;
   };
+  const top = $('#sidebar .side-scroll')?.scrollTop || 0;   // beim Neuzeichnen nicht nach oben springen
   $('#sidebar').innerHTML = `
+    <div class="side-scroll">
     <div class="brand"><img src="icon.svg" alt="">
-      <div><div class="brand-name">PoE2 Companion${BRAND_EXTRA.map((f) => f()).join('')}</div>
-      <div class="brand-sub">${D.settings.league ? `${L('Liga', 'League')}: <b>${esc(D.settings.league)}</b>` : 'Path of Exile 2'}</div></div>
+      <div><div class="brand-name">PoE2 Companion</div>
+      <div class="brand-sub" title="${curLeague() ? `${L('Aktuelle Liga', 'Current league')}: ${esc(curLeague())}` : ''}">${curLeague() ? `<b>${esc(curLeague())}</b>` : 'Path of Exile 2'}</div></div>
     </div>
     ${nav('home', L('Übersicht', 'Overview'), 'home')}
     ${nav('all', L('Alle Einträge', 'All entries'), 'grid', D.entries.length)}
     ${nav('pinned', L('Favoriten', 'Favourites'), 'star', pinned)}
     ${nav('todos', L('Aufgaben', 'Tasks'), 'todo', openTodos || '')}
     <div class="nav-label">${L('Werkzeuge', 'Tools')}</div>
-    ${window.STATIC ? '' : nav('log', L('Spielprotokoll', 'Game log'), 'activity', PAGES.log?.badge?.() || '')}
+    ${nav('log', L('Spielprotokoll', 'Game log'), 'activity', PAGES.log?.badge?.() || '')}
     ${nav('prices', L('Preise', 'Prices'), 'coins')}
-    ${nav('builds', 'Builds', 'shield', D.trees.length || '')}
+    ${nav('builds', 'Builds &amp; Guides', 'shield', D.trees.length || '')}
     ${nav('tree', 'Skill Tree', 'tree')}
     ${nav('atlas', L('Atlas-Baum', 'Atlas tree'), 'map')}
     ${nav('craft', 'Crafting', 'hammer')}
@@ -406,27 +586,32 @@ function renderSidebar() {
     ${D.categories.map((c) => {
       const active = !query && view.type === 'cat' && view.id === c.id;
       const n = D.entries.filter((e) => e.categoryId === c.id).length;
-      return `<button class="nav-item ${active ? 'active' : ''}" data-action="nav" data-type="cat" data-id="${c.id}" style="--c:${c.color}">
+      return `<button class="nav-item ${active ? 'active' : ''}" ${active ? 'aria-current="page"' : ''} data-action="nav" data-type="cat" data-id="${c.id}" style="--c:${c.color}">
         <span class="dot"></span><span>${esc(c.name)}</span>
         <span class="edit-cat" data-action="edit-cat" data-id="${c.id}" title="${L('Kategorie bearbeiten', 'Edit category')}">${icon('edit')}</span>
         <span class="count">${n}</span></button>`;
     }).join('')}
+    </div>
     <div class="sidebar-foot">
+      <button class="nav-item ${!query && view.type === 'feedback' ? 'active' : ''}" data-action="fb-open">${icon('message')}<span>Feedback</span>${PAGES.feedback?.badge?.() ? `<span class="count">${PAGES.feedback.badge()}</span>` : ''}</button>
       <button class="nav-item" data-action="settings">${icon('settings')}<span>${L('Einstellungen', 'Settings')}</span></button>
       <div class="foot-row"><div id="save-state" class="save-state">${L('Alles gespeichert', 'All saved')}</div>${SIDEBAR_FOOT.map((f) => f()).join('')}</div>
     </div>`;
+  $('#sidebar .side-scroll').scrollTop = top;
+  setSaveState(...saveState);
 }
 
 /* Zusatz-Seiten (log.js, market.js, tree.js) melden sich hier an:
    PAGES[typ] = { mount(el), update?(el), unmount?(), badge?(), full? } */
 const PAGES = {};
-const BRAND_EXTRA = [];      // Funktionen, die HTML neben dem App-Namen oben links liefern (z. B. Update-Knopf)
+const TOPBAR = [netHtml];    // Funktionen, die Knöpfe (.top-btn) für oben rechts neben „Neuer Eintrag“ liefern (Offline, Anmelden, Update)
 const SIDEBAR_FOOT = [];     // Funktionen, die HTML unten in der Seitenleiste neben „Alles gespeichert“ liefern (Version/Patch notes)
 const HOME_WIDGETS = [];      // Funktionen, die HTML für die Übersicht liefern
-const SETTINGS_SECTIONS = []; // { html(settings), save(modal, settings) }
+const SETTINGS_SECTIONS = []; // { tab: Bereich aus SETTINGS_TABS, html(settings), save(modal, settings), pc? }
 let mountedPage = null;
 
 function renderContent() {
+  if (quickDrag) { quickDrag.stale = true; return; }
   const el = $('#content');
   const page = !query && PAGES[view.type];
   if (mountedPage && mountedPage !== page) { mountedPage.unmount?.(); mountedPage = null; el.classList.remove('full'); }
@@ -491,8 +676,8 @@ function listPage() {
     head = pageHead(c.name, `${list.length} ${list.length === 1 ? L('Eintrag', 'entry') : L('Einträge', 'entries')}`, `
       ${sortSeg()}
       <div class="seg">
-        <button class="${layout === 'cards' ? 'on' : ''}" data-action="cat-view" data-v="cards" title="Karten">${icon('cards')}</button>
-        <button class="${layout === 'tiles' ? 'on' : ''}" data-action="cat-view" data-v="tiles" title="Kacheln">${icon('grid')}</button>
+        <button class="${layout === 'cards' ? 'on' : ''}" data-action="cat-view" data-v="cards" title="${L('Karten', 'Cards')}">${icon('cards')}</button>
+        <button class="${layout === 'tiles' ? 'on' : ''}" data-action="cat-view" data-v="tiles" title="${L('Kacheln', 'Tiles')}">${icon('grid')}</button>
       </div>
       <button class="btn btn-sm" data-action="edit-cat" data-id="${c.id}">${icon('edit')}${L('Bearbeiten', 'Edit')}</button>`, c.color);
   }
@@ -502,7 +687,7 @@ function listPage() {
   const body = !list.length
     ? emptyBox(L('Noch nichts hier', 'Nothing here yet'), view.type === 'pinned'
       ? L('Klicke bei einem Eintrag auf den Stern, um ihn hier zu sammeln.', 'Click the star on an entry to collect it here.')
-      : L('Lege einen Eintrag an – oder füge einfach einen Link mit Strg+V ein.', 'Create an entry – or simply paste a link with Ctrl+V.'), view.type !== 'pinned')
+      : isTouch() ? L('Lege oben rechts einen Eintrag an.', 'Create an entry at the top right.') : L('Lege einen Eintrag an – oder füge einfach einen Link mit Strg+V ein.', 'Create an entry – or simply paste a link with Ctrl+V.'), view.type !== 'pinned')
     : layout === 'tiles' ? `<div class="tiles">${list.map(tileHTML).join('')}</div>`
       : `<div class="cards">${list.map(cardHTML).join('')}</div>`;
   const empty = !list.length && tagFilter.length ? emptyBox(L('Kein Eintrag mit diesen Tags', 'No entry with these tags'), L('Entferne einen Filter oben.', 'Remove a filter above.'), false) : null;
@@ -518,8 +703,16 @@ function searchPage() {
       : todos.length ? '' : emptyBox(L('Keine Treffer', 'No results'), L('Versuch einen anderen Suchbegriff.', 'Try a different search term.'), false));
 }
 
+/** Favoriten in eigener Reihenfolge (settings.quick = IDs nach dem ersten Verschieben); neue Favoriten hinten */
+function quickList() {
+  const list = sortEntries(D.entries.filter((e) => e.pinned)), order = D.settings.quick;
+  if (!Array.isArray(order)) return list;
+  const at = (e) => { const i = order.indexOf(e.id); return i < 0 ? order.length : i; };
+  return list.sort((a, b) => at(a) - at(b));
+}
+
 function homePage() {
-  const pinned = sortEntries(D.entries.filter((e) => e.pinned));
+  const pinned = quickList();
   const open = D.todos.filter((t) => !t.done);
   const recent = [...D.entries].sort((a, b) => (b.created || '').localeCompare(a.created || '')).slice(0, 7);
   const links = D.entries.reduce((n, e) => n + e.links.length, 0);
@@ -528,9 +721,9 @@ function homePage() {
   return `
     <div class="hero">
       <h1>${hello}</h1>
-      <p>${D.settings.league
-        ? `${L('Aktuelle Liga', 'Current league')}: <b>${esc(D.settings.league)}</b>`
-        : L('Tipp: Trag in den <a href="#" data-action="settings">Einstellungen</a> die aktuelle Liga ein – dann siehst du sofort, welche Trade-Links noch auf eine alte Liga zeigen.', 'Tip: set the current league in <a href="#" data-action="settings">Settings</a> – then you can see at a glance which trade links still point to an old league.')}</p>
+      <p>${curLeague()
+        ? `${L('Aktuelle Liga', 'Current league')}: <b>${esc(curLeague())}</b>`
+        : L('Links, Builds und Preise an einem Ort.', 'Links, builds and prices in one place.')}</p>
       <div class="hero-stats">
         <div class="stat"><b>${D.entries.length}</b><span>${L('Einträge', 'Entries')}</span></div>
         <div class="stat"><b>${links}</b><span>Links</span></div>
@@ -542,7 +735,7 @@ function homePage() {
     <div class="section">
       <div class="section-head"><h2>${L('Schnellzugriff', 'Quick access')}</h2><span class="line"></span>
         <button class="btn btn-ghost btn-sm" data-action="nav" data-type="pinned">${L('Alle Favoriten', 'All favourites')}</button></div>
-      ${pinned.length ? `<div class="tiles">${pinned.map(tileHTML).join('')}</div>`
+      ${pinned.length ? `<div class="tiles" data-drag="quick">${pinned.map(tileHTML).join('')}</div>`
         : emptyBox(L('Noch keine Favoriten', 'No favourites yet'), L('Markiere Einträge mit dem Stern, damit sie hier landen.', 'Star entries to make them show up here.'), false)}
     </div>
     <div class="home-grid">
@@ -550,7 +743,7 @@ function homePage() {
         <div class="section-head"><h2>${L('Offene Aufgaben', 'Open tasks')}</h2><span class="line"></span>
           <button class="btn btn-ghost btn-sm" data-action="nav" data-type="todos">${L('Alle', 'All')}</button></div>
         <form class="todo-add" data-form="todo"><input name="text" placeholder="${L('Was willst du als Nächstes machen?', 'What do you want to do next?')}" autocomplete="off"></form>
-        <div class="todo-list">${open.slice(0, 8).map(todoHTML).join('') || `<div class="empty" style="padding:24px">${L('Alles erledigt', 'All done')} 🎉</div>`}</div>
+        <div class="todo-list" data-drag="todos">${open.slice(0, 8).map(todoHTML).join('') || `<div class="empty" style="padding:24px">${L('Alles erledigt', 'All done')}</div>`}</div>
       </div>
       <div class="section">
         <div class="section-head"><h2>${L('Zuletzt hinzugefügt', 'Recently added')}</h2><span class="line"></span>
@@ -566,18 +759,18 @@ function homePage() {
 
 function leagueChip(info) {
   if (info.kind !== 'trade' || !info.league) return '';
-  const s = D.settings;
-  if (s.league && info.league !== s.league) {
+  const s = D.settings, cur = curLeague();
+  if (cur && info.league !== cur) {
     return s.rewriteTrade
-      ? `<span class="league-chip redirect" title="${L(`Wird beim Öffnen auf „${esc(s.league)}“ umgeleitet`, `Opens in “${esc(s.league)}”`)}">→ ${esc(s.league)}</span>`
-      : `<span class="league-chip old" title="${L('Zeigt auf eine andere Liga als in den Einstellungen', 'Points to a different league than in your settings')}">${esc(info.league)}</span>`;
+      ? `<span class="league-chip redirect" title="${L(`Wird beim Öffnen auf „${esc(cur)}“ umgeleitet`, `Opens in “${esc(cur)}”`)}">→ ${esc(cur)}</span>`
+      : `<span class="league-chip old" title="${L('Zeigt auf eine andere als die aktuelle Liga', 'Points to a different league than the current one')}">${esc(info.league)}</span>`;
   }
   return `<span class="league-chip">${esc(info.league)}</span>`;
 }
 
 function linkRowHTML(l) {
   const info = linkInfo(l.url);
-  const sub = info.kind === 'youtube' && info.start ? `YouTube · ab ${fmtSeconds(info.start)}` : info.host;
+  const sub = info.kind === 'youtube' && info.start ? `YouTube · ${L('ab', 'from')} ${fmtSeconds(info.start)}` : info.host;
   return `<div class="link-row" data-action="open" data-url="${esc(l.url)}" title="${esc(l.url)}">
     <span class="link-kind" style="--k:${info.color}">${kindIcon(info)}</span>
     <span class="link-text"><div class="link-label">${esc(l.label || info.host)}${leagueChip(info)}</div>
@@ -604,11 +797,18 @@ function openLightbox(entry, start) {
       <div class="lb-bar"><span class="lb-title">${esc(entry.title)}${entry.images.length > 1 ? ` · ${i + 1} / ${entry.images.length}` : ''}</span>
         <a class="icon-btn" href="${esc(imgUrl(img.file))}" target="_blank" title="${L('In Originalgröße öffnen', 'Open full size')}">${icon('external')}</a>
         <button class="icon-btn" data-lb="close" title="${L('Schließen (Esc)', 'Close (Esc)')}">${icon('x')}</button></div>
-      <img class="lb-img" ${imgSrc(img.file)} alt=""${esc(img.name)}">
+      <img class="lb-img" ${imgSrc(img.file)} alt="${esc(img.name)}">
       ${entry.images.length > 1 ? `<button class="lb-nav prev" data-lb="prev" title="${L('Vorheriges (←)', 'Previous (←)')}">${icon('left')}</button>
         <button class="lb-nav next" data-lb="next" title="${L('Nächstes (→)', 'Next (→)')}">${icon('right')}</button>` : ''}</div>`;
+    if (entry.images.length > 1) swipe(root.firstElementChild);
   };
   const step = (d) => { i = (i + d + entry.images.length) % entry.images.length; draw(); };
+  // wischen = nächstes Bild; nicht bei zwei Fingern oder im herangezoomten Bild, und nicht vom linken Rand (Zurück-Geste)
+  const swipe = (box) => {
+    let x0 = null, y0 = 0;
+    box.addEventListener('touchstart', (ev) => { const t = ev.touches[0]; x0 = ev.touches.length === 1 && t.clientX > 24 && (window.visualViewport?.scale || 1) < 1.05 ? t.clientX : null; y0 = t.clientY; }, { passive: true });
+    box.addEventListener('touchend', (ev) => { const t = ev.changedTouches[0], dx = t.clientX - x0; if (x0 != null && Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(t.clientY - y0)) step(dx < 0 ? 1 : -1); x0 = null; });
+  };
   draw();
   root._onKey = (ev) => { if (ev.key === 'ArrowLeft') step(-1); if (ev.key === 'ArrowRight') step(1); };
   root.onclick = (ev) => {
@@ -638,7 +838,7 @@ function cardHTML(e) {
       ${yt ? `<div class="thumb" data-action="open" data-url="${esc(yt.l.url)}" title="${esc(yt.l.label || '')}">
           <img loading="lazy" src="https://i.ytimg.com/vi/${encodeURIComponent(yt.info.id)}/mqdefault.jpg" alt="" onerror="this.style.display='none'">
           <span class="play">${icon('play')}</span>
-          ${yt.info.start ? `<span class="ts">ab ${fmtSeconds(yt.info.start)}</span>` : ''}</div>` : ''}
+          ${yt.info.start ? `<span class="ts">${L('ab', 'from')} ${fmtSeconds(yt.info.start)}</span>` : ''}</div>` : ''}
       ${galleryHTML(e)}
       ${e.notes ? `<div class="notes">${md(e.notes)}</div>` : ''}
       ${e.links.length ? `<div class="links">${e.links.map(linkRowHTML).join('')}</div>` : ''}
@@ -699,8 +899,8 @@ function tileHTML(e) {
 }
 
 function todoHTML(t) {
-  return `<div class="todo ${t.done ? 'done' : ''}" data-todo="${t.id}">
-    <span class="grip" data-grip>${icon('grip')}</span>
+  return `<div class="todo ${t.done ? 'done' : ''}" data-id="${t.id}">
+    <span class="grip" data-grip title="${L('Ziehen zum Sortieren', 'Drag to reorder')}">${icon('grip')}</span>
     <button class="check" data-action="todo-toggle" data-id="${t.id}" aria-label="${L('Erledigt', 'Done')}">${icon('check')}</button>
     <span class="todo-text" contenteditable="plaintext-only" spellcheck="false" data-todo-text="${t.id}">${esc(t.text)}</span>
     <button class="icon-btn" data-action="todo-del" data-id="${t.id}" title="${L('Löschen', 'Delete')}">${icon('trash')}</button>
@@ -711,10 +911,10 @@ function todoPage() {
   const s = D.settings;
   const list = s.showDone ? D.todos : D.todos.filter((t) => !t.done);
   const done = D.todos.filter((t) => t.done).length;
-  return pageHead(L('Aufgaben', 'Tasks'), L('Was du im Spiel noch erledigen oder ausprobieren willst. Ziehen zum Sortieren.', 'Things you still want to do or try in the game. Drag to reorder.'))
-    + `<form class="todo-add" data-form="todo"><input name="text" placeholder="${L('Neue Aufgabe … (Enter)', 'New task … (Enter)')}" autocomplete="off" autofocus>
+  return pageHead(L('Aufgaben', 'Tasks'), L('Was du im Spiel noch erledigen oder ausprobieren willst. Zum Sortieren am Griff ziehen.', 'Things you still want to do or try in the game. Drag the handle to reorder.'))
+    + `<form class="todo-add" data-form="todo"><input name="text" placeholder="${L('Neue Aufgabe … (Enter)', 'New task … (Enter)')}" autocomplete="off">
          <button class="btn btn-primary">${icon('plus')}${L('Hinzufügen', 'Add')}</button></form>
-       <div class="todo-list" id="todo-list">${list.map(todoHTML).join('') || `<div class="empty">${L('Keine Aufgaben – füge oben eine hinzu.', 'No tasks – add one above.')}</div>`}</div>
+       <div class="todo-list" id="todo-list" data-drag="todos">${list.map(todoHTML).join('') || `<div class="empty">${L('Keine Aufgaben – füge oben eine hinzu.', 'No tasks – add one above.')}</div>`}</div>
        <div class="todo-foot">
          <span>${L(`${done} von ${D.todos.length} erledigt`, `${done} of ${D.todos.length} done`)}</span>
          <label class="toggle"><input type="checkbox" data-action="toggle-done" ${s.showDone ? 'checked' : ''}><span class="knob"></span>${L('Erledigte anzeigen', 'Show completed')}</label>
@@ -725,32 +925,92 @@ function todoPage() {
 /* ================================================================ Toasts */
 function toast(msg, opts = {}) {
   const el = document.createElement('div');
-  el.className = 'toast';
-  el.innerHTML = `<span>${esc(msg)}</span>${opts.label ? `<button>${esc(opts.label)}</button>` : ''}`;
+  el.className = opts.sticky ? 'toast sticky' : 'toast';
+  el.innerHTML = `<span>${esc(msg)}</span>${opts.label ? `<button>${esc(opts.label)}</button>` : ''}${opts.sticky ? `<button class="toast-x" title="${L('Schließen', 'Close')}" aria-label="${L('Schließen', 'Close')}">${icon('x')}</button>` : ''}`;
   const close = () => el.remove();
   if (opts.label) el.querySelector('button').onclick = () => { close(); opts.fn(); };
   $('#toasts').append(el);
-  setTimeout(close, opts.ms || (opts.label ? 7000 : 2600));
+  if (opts.sticky) $('.toast-x', el).onclick = () => { close(); opts.onClose?.(); };   // bleibt stehen, bis man sich entscheidet
+  else setTimeout(close, opts.ms || (opts.label ? 12000 : 2600));
+  return el;
+}
+
+/** Nimmt nur zurück, was sich zwischen before und after geändert hat – was danach noch geändert wurde (cur), bleibt.
+    Listen mit eindeutigen IDs und Objekte werden einzeln verglichen, alles andere kommt als Ganzes zurück. */
+function revert(before, after, cur) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  if (same(before, after)) return cur;
+  if (same(cur, after)) return before;
+  const all = [before, after, cur];
+  if (all.every((l) => Array.isArray(l) && l.every((x) => x?.id) && new Set(l.map((x) => x.id)).size === l.length)) {
+    const [b, a, c] = all.map((l) => new Map(l.map((x) => [x.id, x])));
+    const left = cur.filter((x) => b.has(x.id) || !a.has(x.id)).map((x) => (b.has(x.id) && a.has(x.id) ? revert(b.get(x.id), a.get(x.id), x) : x));
+    const back = before.filter((x) => !a.has(x.id) && !c.has(x.id));
+    for (const x of back) {   // wieder an die alte Stelle: hinter den nächsten Vorgänger, den es noch gibt
+      let i = before.indexOf(x), at = -1;
+      while (i-- > 0 && at < 0) at = left.findIndex((y) => y.id === before[i].id);
+      left.splice(at + 1, 0, x);
+    }
+    return left;
+  }
+  if (all.every((o) => o && typeof o === 'object' && !Array.isArray(o))) {
+    const out = { ...cur };
+    for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const v = revert(before[k], after[k], cur[k]);
+      if (v === undefined) delete out[k]; else out[k] = v;
+    }
+    return out;
+  }
+  return before;
 }
 
 function undoable(msg, apply) {
   const before = clone(D);
   apply();
+  const undo = undoTo(before);
   render(); persist();
-  toast(msg, { label: L('Rückgängig', 'Undo'), fn: () => { D = before; render(); persist(); } });
+  toast(msg, undo);
+}
+/** Knopf „Rückgängig“ für toast(): nimmt die Änderungen seit before zurück (aufrufen, wenn die Änderung fertig ist) */
+function undoTo(before) {
+  const after = clone(D);
+  return { label: L('Rückgängig', 'Undo'), fn: () => { D = revert(before, after, D); render(); persist(); } };
 }
 
 /* ================================================================ Dialoge */
-function openModal(html, { small = false, onKey } = {}) {
+/** dirty: () => true, wenn es ungespeicherte Eingaben gibt → X, Esc, Abbrechen, Tipp daneben und „Zurück“ fragen erst nach */
+function openModal(html, { small = false, onKey, dirty } = {}) {
   const root = $('#modal-root');
   root.innerHTML = `<div class="modal-backdrop"><div class="modal ${small ? 'small' : ''}" role="dialog" aria-modal="true">${html}</div></div>`;
   const backdrop = root.firstElementChild;
-  backdrop.addEventListener('mousedown', (ev) => { if (ev.target === backdrop) closeModal(); });
-  root._onKey = onKey;
+  backdrop.addEventListener('mousedown', (ev) => { if (ev.target === backdrop) leaveModal(); });
+  root._onKey = onKey; root._dirty = dirty;
   return backdrop.firstElementChild;
 }
-function closeModal() { const r = $('#modal-root'); r.innerHTML = ''; r._onKey = null; r.onclick = null; }
-/** Rückfrage vor folgenreichen Aktionen (z. B. Baum zurücksetzen). Enter = ja, Esc/✕/Abbrechen = nein. */
+function closeModal() { const r = $('#modal-root'); r.innerHTML = ''; r._onKey = null; r._dirty = null; r.onclick = null; }
+const modalDirty = () => !!$('#modal-root')._dirty?.();
+/** Eingaben eines Dialogs als Text – zum Vergleich mit dem Stand beim Öffnen */
+const formState = (m) => JSON.stringify($$('input:not([type=file]), textarea, select', m).map((f) => (f.type === 'checkbox' ? f.checked : f.value)));
+/** Dialog verlassen, ohne zu speichern: bei geänderten Eingaben erst nachfragen (liegt über dem Dialog, der bleibt erhalten) */
+function leaveModal() {
+  const root = $('#modal-root');
+  if ($('.modal-ask', root)) return;
+  if (!modalDirty()) { closeModal(); return; }
+  const back = document.activeElement;
+  root.insertAdjacentHTML('beforeend', `<div class="modal-backdrop modal-ask"><div class="modal small" role="alertdialog" aria-modal="true" aria-labelledby="ask-t" aria-describedby="ask-d">
+    <div class="modal-head"><h2 id="ask-t">${L('Änderungen verwerfen?', 'Discard changes?')}</h2></div>
+    <div class="modal-body"><p id="ask-d">${L('Deine Eingaben sind noch nicht gespeichert.', 'Your changes have not been saved yet.')}</p></div>
+    <div class="modal-foot"><button class="btn btn-danger" data-ask="drop">${L('Verwerfen', 'Discard')}</button><span class="spacer"></span><button class="btn btn-primary" data-ask="stay">${L('Weiter bearbeiten', 'Keep editing')}</button></div></div></div>`);
+  const ask = root.lastElementChild;
+  ask.onclick = (ev) => {
+    const b = ev.target.closest('[data-ask]');
+    if (!b) return;
+    if (b.dataset.ask === 'drop') { closeModal(); return; }
+    ask.remove(); autoFocus(back);
+  };
+  $('[data-ask="stay"]', ask).focus();
+}
+/** Rückfrage vor folgenreichen Aktionen (z. B. Baum zurücksetzen). Enter = ja, Esc/X/Abbrechen = nein. */
 function askConfirm({ title, text = '', ok = L('Ja', 'Yes'), danger = true }, onOk) {
   const m = openModal(`${modalHead(esc(title))}<div class="modal-body">${text ? `<p>${esc(text)}</p>` : ''}</div>
     <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
@@ -839,7 +1099,7 @@ function openEditor(entry, files = []) {
         <div class="img-drop" id="f-images">
           <div class="img-grid" id="f-img-grid"></div>
           <button type="button" class="img-add" data-action="img-pick">${icon('image')}
-            <span><b>${L('Bild hinzufügen', 'Add image')}</b><small>${L('Auswählen, hierher ziehen oder mit Strg+V einfügen', 'Pick a file, drop it here or paste with Ctrl+V')}</small></span></button>
+            <span><b>${L('Bild hinzufügen', 'Add image')}</b><small>${isTouch() ? L('Aus Fotos oder Dateien auswählen', 'Choose from photos or files') : L('Auswählen, hierher ziehen oder mit Strg+V einfügen', 'Pick a file, drop it here or paste with Ctrl+V')}</small></span></button>
           <input type="file" id="f-file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
         </div></div>
       <label class="field"><span>${L('Atlas-Baum', 'Atlas tree')} <small>(${L('z. B. für eine Farm-Strategie', 'e.g. for a farming strategy')})</small></span>
@@ -850,10 +1110,12 @@ function openEditor(entry, files = []) {
     </div>
     <div class="modal-foot">
       ${isNew ? '' : `<button class="btn btn-danger btn-sm" data-action="entry-delete">${icon('trash')}${L('Löschen', 'Delete')}</button>`}
-      <span class="spacer"></span><span class="hint">${L('Strg+Enter speichert', 'Ctrl+Enter saves')}</span>
+      <span class="spacer"></span><span class="hint kbd-hint">${L('Strg+Enter speichert', 'Ctrl+Enter saves')}</span>
       <button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
       <button class="btn btn-primary" data-action="entry-save">${L('Speichern', 'Save')}</button>
-    </div>`, { onKey: (ev) => { if (ev.key === 'Enter' && ev.ctrlKey) save(); } });
+    </div>`, { onKey: (ev) => { if (ev.key === 'Enter' && ev.ctrlKey) save(); }, dirty: () => start != null && state() !== start });
+  let start = null;   // Stand beim Öffnen
+  const state = () => formState(m) + JSON.stringify(imgs);
 
   const linksBox = $('#f-links', m);
   const refreshKind = (row) => {
@@ -937,6 +1199,7 @@ function openEditor(entry, files = []) {
     addFiles(ev.dataTransfer.files);
   });
   drawImages();
+  start = state();
   if (files.length) addFiles(files);
 
   async function save() {
@@ -970,14 +1233,17 @@ function openEditor(entry, files = []) {
     }
     if (atlas) out.atlas = atlas; else delete out.atlas;
     if (isNew) { out.id = uid(); out.created = now(); D.entries.push(out); }
-    else { const cur = entryById(e.id); Object.assign(cur, out); if (!atlas) delete cur.atlas; }
+    else {
+      const cur = entryById(e.id);
+      if (cur) { Object.assign(cur, out); if (!atlas) delete cur.atlas; } else D.entries.push(out);   // inzwischen auf einem anderen Gerät gelöscht → wieder anlegen
+    }
     closeModal(); render(); persist();
     toast(isNew ? L('Eintrag angelegt', 'Entry created') : L('Änderungen gespeichert', 'Changes saved'));
     if (fresh) openEntryAtlas(entryById(out.id), true);   // gleich zum Skillen öffnen
   }
 
   if (isNew && entry?.links?.[0]?.url) fillFrom(linksBox.firstElementChild);
-  $('#f-title', m).focus();
+  autoFocus($('#f-title', m));
 }
 
 function openCategory(cat) {
@@ -1000,7 +1266,8 @@ function openCategory(cat) {
       <span class="spacer"></span>
       <button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
       <button class="btn btn-primary" data-action="cat-save">${L('Speichern', 'Save')}</button>
-    </div>`, { small: true, onKey: (ev) => { if (ev.key === 'Enter') save(); } });
+    </div>`, { small: true, onKey: (ev) => { if (ev.key === 'Enter') save(); }, dirty: () => state() !== start });
+  const state = () => formState(m) + c.color + c.view, start = state();
 
   m.addEventListener('click', (ev) => {
     const sw = ev.target.closest('.swatch');
@@ -1026,7 +1293,7 @@ function openCategory(cat) {
     if (isNew) setView({ type: 'cat', id: c.id }); else render();
     persist();
   }
-  $('#c-name', m).focus();
+  autoFocus($('#c-name', m));
 }
 
 /** Optionen der Liga-Auswahl: aktuelle Ligen, frühere, die gespeicherte (falls nicht dabei), „Andere …“ */
@@ -1034,7 +1301,8 @@ function leagueOptions(cur, j) {
   const opt = (name) => `<option value="${esc(name)}" ${name === cur ? 'selected' : ''}>${esc(name)}</option>`;
   const now = (j?.leagues || []).map((l) => l.name), old = (j?.old || []).map((l) => l.name).filter((n) => !now.includes(n));
   const known = [...now, ...old];
-  return `${!cur ? `<option value="" selected>${L('– keine –', '– none –')}</option>` : ''}
+  const auto = autoLeague();
+  return `<option value="" ${!cur ? 'selected' : ''}>${L('Automatisch', 'Automatic')}${auto ? ` (${esc(auto)})` : ''}</option>
     ${cur && !known.includes(cur) ? opt(cur) : ''}
     ${now.length ? `<optgroup label="${L('Aktuelle Ligen', 'Current leagues')}">${now.map(opt).join('')}</optgroup>` : ''}
     ${old.length ? `<optgroup label="${L('Frühere Ligen', 'Previous leagues')}">${old.map(opt).join('')}</optgroup>` : ''}
@@ -1042,20 +1310,40 @@ function leagueOptions(cur, j) {
     <option value="__other">${L('Andere …', 'Other …')}</option>`;
 }
 
-function openSettings() {
+// Bereiche der Einstellungen: am PC links als Menü, unter 760 px einfach untereinander
+const SETTINGS_TABS = [
+  ['general', 'settings', () => L('Allgemein', 'General')],
+  ['account', 'user', () => L('Konto & Sync', 'Account & sync')],
+  ['log', 'activity', () => L('Spielprotokoll', 'Game log')],
+  ['data', 'download', () => L('Daten & Sicherung', 'Data & backup')],
+  ['about', 'note', () => L('Über & Updates', 'About & updates')],
+];
+
+function openSettings(tab = 'general') {
   const s = D.settings;
+  const secs = SETTINGS_SECTIONS.filter((x) => !(window.STATIC && x.pc));
+  const extra = (t) => secs.filter((x) => (x.tab || 'general') === t).map((x) => x.html(s)).join('');
+  const tabs = SETTINGS_TABS.filter(([t]) => ['general', 'data', 'about'].includes(t) || secs.some((x) => x.tab === t));
+  if (!tabs.some(([t]) => t === tab)) tab = 'general';
+  const sec = (t, html) => (tabs.some(([k]) => k === t) ? `<section class="set-sec ${t === tab ? 'on' : ''}" data-sec="${t}">${html}</section>` : '');
   const m = openModal(`
     ${modalHead(L('Einstellungen', 'Settings'))}
-    <div class="modal-body">
+    <div class="set-main">
+    <nav class="set-nav" aria-label="${L('Bereiche', 'Sections')}">${tabs.map(([t, ic, name]) => `<button type="button" class="${t === tab ? 'on' : ''}" aria-pressed="${t === tab}" data-action="settings-tab" data-tab="${t}">${icon(ic)}<span>${name()}</span></button>`).join('')}</nav>
+    <div class="modal-body set-body">
+      ${sec('general', `
       <label class="field"><span>${L('Sprache · Language', 'Language · Sprache')}</span>
         <select class="select" id="s-lang"><option value="en" ${s.lang !== 'de' ? 'selected' : ''}>English</option><option value="de" ${s.lang === 'de' ? 'selected' : ''}>Deutsch</option></select></label>
       <label class="field"><span>${L('Aktuelle Liga', 'Current league')}</span>
         <select class="select" id="s-league-sel">${leagueOptions(s.league, null)}</select>
         <input id="s-league" value="${esc(s.league)}" placeholder="${L('Name der Liga, wie auf der Trade-Seite', 'League name as on the trade site')}" hidden>
-        <small id="s-league-hint">${L('Liste von poe.ninja (aktuelle Ligen zuerst). Fehlt eine neue Liga noch, „Andere …“ wählen und den Namen eintippen.', 'List from poe.ninja (current leagues first). If a new league is still missing, choose “Other …” and type its name.')}</small></label>
+        <small id="s-league-hint">${L('„Automatisch“ nimmt immer die laufende Liga. Liste von poe.ninja, aktuelle Ligen zuerst. Fehlt eine neue Liga noch, „Andere …“ wählen und den Namen eintippen.', '“Automatic” always uses the running league. List from poe.ninja, current leagues first. If a new league is still missing, choose “Other …” and type its name.')}</small></label>
       <label class="toggle"><input type="checkbox" id="s-rewrite" ${s.rewriteTrade ? 'checked' : ''}><span class="knob"></span>
         ${L('Gespeicherte Trade-Suchen automatisch in der aktuellen Liga öffnen', 'Open saved trade searches in the current league')}</label>
-      ${SETTINGS_SECTIONS.filter((sec) => !(window.STATIC && sec.pc)).map((sec) => sec.html(s)).join('')}
+      ${extra('general')}`)}
+      ${sec('account', extra('account'))}
+      ${sec('log', extra('log'))}
+      ${sec('data', `
       <div class="field"><span>${L('Datensicherung', 'Backup')}</span>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-sm" data-action="export">${icon('download')}${L('Exportieren (JSON)', 'Export (JSON)')}</button>
@@ -1063,25 +1351,31 @@ function openSettings() {
           <input type="file" id="s-file" accept=".json,application/json" hidden>
         </div>
         ${window.STATIC ? `<small>${L('Deine Daten liegen in deinem Konto. Der Export speichert sie zusätzlich als Datei (ohne Bilder).', 'Your data is stored in your account. Export saves an extra copy as a file (without images).')}</small>`
-    : `<small>${L('Deine Daten liegen in dieser Datei (mit Konto zusätzlich im Konto, sonst über OneDrive synchronisiert). Pro Tag wird automatisch eine Sicherung in <code>data/backups</code> abgelegt. Bilder liegen in <code>data/images</code> und sind nicht im Export enthalten.', 'Your data lives in this file (with an account also in your account, otherwise synced via OneDrive). A backup is saved to <code>data/backups</code> once a day. Images live in <code>data/images</code> and are not part of the export.')}</small>
+    : `<small>${L('Deine Daten liegen in dieser Datei, mit Konto zusätzlich im Konto. Pro Tag wird automatisch eine Sicherung in <code>data/backups</code> abgelegt. Bilder liegen in <code>data/images</code> und sind nicht im Export enthalten.', 'Your data lives in this file, and also in your account if you are signed in. A backup is saved to <code>data/backups</code> once a day. Images live in <code>data/images</code> and are not part of the export.')}</small>
         <div class="path">${esc(dataFile)}</div>`}</div>
+      ${extra('data')}`)}
+      ${sec('about', `${extra('about')}
       <div class="field"><span>${L('Über', 'About')}</span>
         <small>${L('PoE2 Companion ist ein privates Fan-Tool. Es steht in keiner Verbindung zu Grinding Gear Games und wird von Grinding Gear Games weder unterstützt noch genehmigt. Path of Exile und alle Spielinhalte gehören Grinding Gear Games.',
-          'PoE2 Companion is a private fan tool. This product isn’t affiliated with or endorsed by Grinding Gear Games in any way. Path of Exile and all game content belong to Grinding Gear Games.')}</small></div>
-    </div>
+          'PoE2 Companion is a private fan tool. This product isn’t affiliated with or endorsed by Grinding Gear Games in any way. Path of Exile and all game content belong to Grinding Gear Games.')}</small></div>`)}
+    </div></div>
     <div class="modal-foot"><span class="spacer"></span>
       <button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
-      <button class="btn btn-primary" data-action="settings-save">${L('Speichern', 'Save')}</button></div>`, { small: true });
-
+      <button class="btn btn-primary" data-action="settings-save">${L('Speichern', 'Save')}</button></div>`);
+  m.classList.add('settings');
   m.addEventListener('click', (ev) => {
     const a = ev.target.closest('[data-action]');
     if (!a) return;
-    if (a.dataset.action === 'settings-save') {
+    if (a.dataset.action === 'settings-tab') {
+      $$('.set-nav button', m).forEach((b) => { const on = b === a; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+      $$('.set-sec', m).forEach((x) => x.classList.toggle('on', x.dataset.sec === a.dataset.tab));
+      $('.set-body', m).scrollTop = 0;
+    } else if (a.dataset.action === 'settings-save') {
       if (s.lang !== $('#s-lang', m).value) { mountedPage?.unmount?.(); mountedPage = null; }
       s.lang = $('#s-lang', m).value;
       s.league = $('#s-league-sel', m).value === '__other' ? $('#s-league', m).value.trim() : $('#s-league-sel', m).value;
       s.rewriteTrade = $('#s-rewrite', m).checked;
-      SETTINGS_SECTIONS.filter((sec) => !(window.STATIC && sec.pc)).forEach((sec) => sec.save(m, s));
+      secs.forEach((x) => x.save(m, s));
       closeModal(); render(); persist(); toast(L('Einstellungen gespeichert', 'Settings saved'));
     } else if (a.dataset.action === 'export') {
       const blob = new Blob([JSON.stringify(D, null, 2)], { type: 'application/json' });
@@ -1139,6 +1433,35 @@ function openUrl(url) { openExternal(effectiveUrl(url)); }
   later();
 })();
 
+/* Bäume am Finger: Antippen skillt nie blind, sondern öffnet unten ein Info-Feld (Name, Werte, Kosten, Knopf).
+   Mit der Maus bleibt es beim Tooltip und beim direkten Klick. */
+let lastPointer = 'mouse';
+document.addEventListener('pointerdown', (ev) => { lastPointer = ev.pointerType || 'mouse'; }, true);
+const byTouch = () => lastPointer === 'touch';
+const TAP_SLOP = (ev) => (ev.pointerType === 'touch' ? 12 : 4);   // so weit darf sich der Zeiger beim Tippen bewegen
+/** Info-Feld in der Baumfläche zeigen (html = null → schließen); prefix = Aktionen tree-… bzw. atlas-… */
+function infoSheet(wrap, prefix, html, btn = '') {
+  let el = wrap?.querySelector('.tree-info');
+  if (!html) { el?.remove(); return null; }
+  if (!el) { el = document.createElement('div'); el.className = 'tree-info'; el.setAttribute('role', 'region'); el.setAttribute('aria-live', 'polite'); wrap.append(el); }
+  el.innerHTML = `<button class="icon-btn tree-info-x" data-action="${prefix}-info-x" title="${L('Schließen', 'Close')}" aria-label="${L('Schließen', 'Close')}">${icon('x')}</button>
+    <div class="tree-info-body">${html}</div>${btn ? `<div class="tree-info-foot">${btn}</div>` : ''}`;
+  return el;
+}
+/** Nach dem Antippen: Info-Feld samt Knopf ins Bild holen, wenn der Baum unten aus dem Fenster ragt */
+const showSheet = (el) => el.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+/** Ansicht, in der der Knoten nicht unter dem Info-Feld liegt (null = schon gut zu sehen, außer force) */
+function clearOfSheet(canvas, v, n, sheet, s = v.s, force = false) {
+  const w = canvas.clientWidth, h = canvas.clientHeight, side = sheet.offsetWidth < w * 0.7;   // breites Fenster: Feld steht rechts
+  const fw = side ? w - sheet.offsetWidth - 16 : w, fh = side ? h : h - sheet.offsetHeight - 16;
+  const x = (n.x - v.cx) * v.s + w / 2, y = (n.y - v.cy) * v.s + h / 2;
+  if (!force && x > 24 && x < fw - 24 && y > 24 && y < fh - 24) return null;
+  return { cx: n.x - (fw - w) / 2 / s, cy: n.y - (fh - h) / 2 / s, s };
+}
+/** Baum im Build am Handy auf den ganzen Bildschirm (Knopf in der Leiste, Esc beendet) */
+const treeIsFull = () => !!$('.bp-embed.is-full');
+const fullBtn = () => `<button class="icon-btn tree-fullbtn" data-action="tree-full" title="${treeIsFull() ? L('Vollbild beenden', 'Exit full screen') : L('Vollbild', 'Full screen')}" aria-label="${treeIsFull() ? L('Vollbild beenden', 'Exit full screen') : L('Vollbild', 'Full screen')}">${icon(treeIsFull() ? 'shrink' : 'expand')}</button>`;
+
 /** Zwei-Finger-Zoom auf einer Baum-Zeichenfläche (Passiv/Atlas). Solange zwei Finger liegen, bekommen die normalen
     Zeiger-Ereignisse nichts mit (kein Verschieben/Skillen); reset() bricht ein angefangenes Ziehen ab. */
 function pinchZoom(canvas, zoomAt, reset) {
@@ -1169,6 +1492,11 @@ function pinchZoom(canvas, zoomAt, reset) {
   canvas.addEventListener('pointercancel', end, cap);
 }
 
+/** Adresse aus Textfeldern/Importen: nur http(s), „mobalytics.gg/…“ bekommt https:// davor; alles andere (z. B. javascript:) → '' */
+const webLink = (s) => {
+  s = String(s || '').trim();
+  return /^https?:\/\//i.test(s) ? s : /^[\w-]+(\.[\w-]+)+([/?#]|$)/.test(s) ? 'https://' + s : '';
+};
 async function openExternal(url) {
   if (window.STATIC) { window.open(url, '_blank', 'noopener'); return; }
   try {
@@ -1201,6 +1529,29 @@ function addTodo(text) {
   if (input) input.focus();
 }
 
+/** Wischleisten (Reiter/Kategorien am Handy): den gewählten Knopf ins Bild holen */
+function showTab(bar) {
+  const on = bar?.querySelector('.on');
+  if (on && bar.scrollWidth > bar.clientWidth) bar.scrollLeft += on.getBoundingClientRect().left - bar.getBoundingClientRect().left - 60;
+}
+
+/** Seitenleiste liegt über dem Inhalt: schmales Fenster oder Handy im Querformat (gleiche Bedingung in style.css) */
+const SIDE_OVER = matchMedia('(max-width: 900px), (max-height: 480px) and (pointer: coarse)');
+/** Ausklappbares Menü (schmale Fenster/Handy). Offen liegt #side-scrim über der ganzen App: ein Tipp daneben schließt nur das Menü. */
+function sideOpen(on) {
+  $('#sidebar').classList.toggle('open', on);
+  $('.menu-btn').setAttribute('aria-expanded', on);
+  $('.main').inert = on && SIDE_OVER.matches;   // dahinter auch für Tastatur/VoiceOver gesperrt
+}
+addEventListener('resize', () => { if (!SIDE_OVER.matches && $('.main').inert) sideOpen(false); });
+{ // nach links wischen schließt ebenfalls
+  let x0 = null, y0 = 0;
+  for (const id of ['#sidebar', '#side-scrim']) {
+    $(id).addEventListener('touchstart', (ev) => { x0 = ev.touches.length === 1 ? ev.touches[0].clientX : null; y0 = ev.touches[0].clientY; }, { passive: true });
+    $(id).addEventListener('touchend', (ev) => { const t = ev.changedTouches[0]; if (x0 != null && x0 - t.clientX > 50 && Math.abs(t.clientY - y0) < 50) sideOpen(false); x0 = null; });
+  }
+}
+
 const ACTIONS = {
   'nav-back': () => navGo(-1),
   'nav-fwd': () => navGo(1),
@@ -1231,15 +1582,17 @@ const ACTIONS = {
   'cat-view': (a) => { catById(view.id).view = a.dataset.v; render(); persist(); },
   'new-cat': () => openCategory(),
   'edit-cat': (a) => openCategory(catById(a.dataset.id)),
-  settings: () => openSettings(),
-  'close-modal': () => closeModal(),
+  settings: (a) => openSettings(a?.dataset?.tab),
+  'close-modal': () => leaveModal(),
+  'net-info': () => { if (window.STATIC && !CLOUD.user) { location.reload(); return; } netEl?.remove(); netEl = toast(netText(), { ms: 6000 }); syncCheck(); },   // abgemeldet → Anmeldebildschirm
   lightbox: (a) => openLightbox(entryById(a.dataset.id), +a.dataset.i || 0),
-  'toggle-sidebar': () => $('#sidebar').classList.toggle('open'),
+  'toggle-sidebar': () => sideOpen(!$('#sidebar').classList.contains('open')),
   'todo-toggle': (a) => { const t = D.todos.find((x) => x.id === a.dataset.id); t.done = !t.done; t.doneAt = t.done ? now() : null; render(); persist(); },
   'todo-del': (a) => undoable(L('Aufgabe gelöscht', 'Task deleted'), () => { D.todos = D.todos.filter((t) => t.id !== a.dataset.id); }),
   'todo-clear': () => undoable(L('Erledigte Aufgaben gelöscht', 'Completed tasks deleted'), () => { D.todos = D.todos.filter((t) => !t.done); }),
   'toggle-done': (a) => { D.settings.showDone = a.checked; render(); persist(); },
-  retry: () => syncCheck(),
+  'tree-full': () => { $('.bp-embed')?.classList.toggle('is-full'); $$('.tree-fullbtn').forEach((b) => { b.outerHTML = fullBtn(); }); },
+  retry: () => (window.STATIC ? syncCheck() : wake()),
 };
 
 document.addEventListener('click', (ev) => {
@@ -1276,36 +1629,108 @@ document.addEventListener('focusout', (ev) => {
   t.text = text; persist();
 });
 
-// Aufgaben per Drag & Drop sortieren (nur am Griff)
-let dragId = null;
-document.addEventListener('mousedown', (ev) => {
-  const g = ev.target.closest('[data-grip]');
-  if (g) g.closest('.todo').draggable = true;
+/* Kacheln/Karten packen und verschieben: Kinder von [data-drag="<art>"], gespeichert über DRAG_SAVE[<art>](ids).
+   data-group am Kind: nur innerhalb der gleichen Gruppe verschiebbar (Builds: Favoriten bleiben oben). Maus: ziehen; Finger: kurz gedrückt halten, dann ziehen
+   (sonst würde Scrollen Kacheln verschieben); Aufgaben am Griff, auch mit dem Finger sofort. Die gezogene Kachel bleibt im DOM stehen, nur die anderen
+   werden umgehängt – sonst verliert das iPhone die Berührung. */
+let quickEnd = 0;
+const DRAG_SAVE = {
+  quick: (ids) => { D.settings.quick = ids; },
+  todos: (ids) => {   // die Liste zeigt evtl. nur einen Teil (offene, die ersten 8): nur deren Plätze neu belegen
+    const by = new Map(D.todos.map((t) => [t.id, t])), show = new Set(ids), next = ids.map((id) => by.get(id)).filter(Boolean);
+    D.todos = D.todos.map((t) => (show.has(t.id) ? next.shift() : t));
+  },
+};
+function quickStart(d) {
+  clearTimeout(d.timer);
+  d.on = true; quickDrag = d;
+  d.order = [...d.grid.children];
+  d.list = d.order.every((t) => t.offsetLeft === d.order[0].offsetLeft);   // untereinander → nur senkrecht ziehen
+  d.tile.classList.add('dragging'); document.body.classList.add('tile-drag');
+  getSelection()?.removeAllRanges();
+  quickMove(d);
+  const box = $('#content');   // am Rand weiterscrollen
+  const tick = () => {
+    if (quickDrag !== d) return;
+    const r = box.getBoundingClientRect(), zone = 56;
+    const v = d.y < r.top + zone ? d.y - r.top - zone : d.y > r.bottom - zone ? d.y - r.bottom + zone : 0;
+    if (v) { const top = box.scrollTop; box.scrollTop += Math.max(-14, Math.min(14, v / 4)); if (box.scrollTop !== top) quickMove(d); }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+function quickMove(d) {
+  const { grid, tile } = d, g = grid.getBoundingClientRect(), x = d.x - g.left, y = d.y - g.top;
+  const all = [...grid.children], from = all.indexOf(tile), last = all[all.length - 1];
+  let to = d.list ? listTarget(all, from, y) : all.findIndex((t) => x >= t.offsetLeft && x <= t.offsetLeft + t.offsetWidth && y >= t.offsetTop && y <= t.offsetTop + t.offsetHeight);
+  if (!d.list && to < 0 && x <= g.width && y <= g.height && y >= last.offsetTop && x > last.offsetLeft + last.offsetWidth) to = all.length - 1;   // freier Platz hinter der letzten
+  if (to >= 0) {
+    const same = all.flatMap((t, i) => t.dataset.group === tile.dataset.group ? [i] : []);
+    to = Math.max(same[0], Math.min(same[same.length - 1], to));
+  }
+  if (to >= 0 && to !== from) {
+    const old = all.map((t) => [t, t.offsetLeft, t.offsetTop]);
+    if (to > from) for (let i = from + 1; i <= to; i++) grid.insertBefore(all[i], tile);
+    else for (let i = from - 1; i >= to; i--) tile.after(all[i]);
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      for (const [t, l, o] of old) {
+        const dx = l - t.offsetLeft, dy = o - t.offsetTop;
+        if (t !== tile && (dx || dy)) t.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 170, easing: 'ease-out' });
+      }
+    }
+  }
+  tile.style.transform = d.list ? `translateY(${y - d.gy - tile.offsetTop}px)` : `translate(${x - d.gx - tile.offsetLeft}px, ${y - d.gy - tile.offsetTop}px) scale(1.03)`;
+}
+/** Neuer Platz in einer Liste: erst tauschen, wenn der Zeiger dort läge, wo die Karte danach steht (sonst Flackern bei ungleich hohen Karten) */
+function listTarget(all, from, y) {
+  const h = all[from].offsetHeight;
+  let to = from;
+  for (let i = from + 1; i < all.length; i++) { const b = all[i].offsetTop + all[i].offsetHeight; if (y >= Math.max(all[i].offsetTop, b - h)) to = i; }
+  for (let i = from - 1; i >= 0; i--) { const t = all[i].offsetTop; if (y <= Math.min(t + all[i].offsetHeight, t + h)) to = i; }
+  return to;
+}
+let quickPress = null;   // gedrückt, aber noch nicht gezogen
+function quickStop(save) {
+  const d = quickPress;
+  if (!d) return;
+  clearTimeout(d.timer); quickPress = null;
+  if (!d.on) return;
+  quickDrag = null; quickEnd = Date.now();
+  document.body.classList.remove('tile-drag');
+  const ids = [...d.grid.children].map((t) => t.dataset.id);
+  if (save && d.grid.isConnected && ids.some((id, i) => id !== d.order[i].dataset.id)) { DRAG_SAVE[d.grid.dataset.drag](ids); d.stale = true; persist(); }
+  else if (!save) d.stale = true;
+  d.tile.classList.remove('dragging'); d.tile.style.transform = '';
+  if (d.stale) render();
+}
+document.addEventListener('pointerdown', (ev) => {
+  const tile = ev.target.closest('[data-drag] > *'), btn = ev.target.closest('button, .tile-edit');
+  if (quickPress || !tile || ev.button !== 0 || !ev.isPrimary || (btn && btn !== tile && tile.contains(btn))) return;
+  const grip = ev.target.closest('[data-grip]');
+  if (tile.matches('.todo') && !grip) return;   // Aufgaben nur am Griff (der Text ist bearbeitbar)
+  const r = tile.getBoundingClientRect();
+  const d = quickPress = { tile, grid: tile.parentElement, id: ev.pointerId, touch: ev.pointerType !== 'mouse', x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, gx: ev.clientX - r.left, gy: ev.clientY - r.top };
+  if (d.touch && grip) quickStart(d);
+  else if (d.touch) d.timer = setTimeout(() => { if (quickPress === d && d.grid.isConnected) quickStart(d); }, 350);
 });
-document.addEventListener('dragstart', (ev) => {
-  const row = ev.target.closest?.('.todo');
-  if (!row) return;
-  dragId = row.dataset.todo;
-  row.classList.add('dragging');
-  ev.dataTransfer.effectAllowed = 'move';
+document.addEventListener('pointermove', (ev) => {
+  const d = quickPress;
+  if (!d || ev.pointerId !== d.id) return;
+  d.x = ev.clientX; d.y = ev.clientY;
+  if (d.on) { quickMove(d); return; }
+  if (Math.hypot(d.x - d.x0, d.y - d.y0) < (d.touch ? 10 : 6)) return;
+  if (d.touch || !d.grid.isConnected) quickStop(false);   // Finger bewegt sich sofort = scrollen
+  else quickStart(d);
 });
-document.addEventListener('dragover', (ev) => {
-  const row = ev.target.closest?.('.todo');
-  if (!dragId || !row) return;
-  ev.preventDefault();
-  $$('.drop-before').forEach((r) => r.classList.remove('drop-before'));
-  if (row.dataset.todo !== dragId) row.classList.add('drop-before');
-});
-document.addEventListener('drop', (ev) => {
-  const row = ev.target.closest?.('.todo');
-  if (!dragId || !row || row.dataset.todo === dragId) return;
-  ev.preventDefault();
-  const from = D.todos.findIndex((t) => t.id === dragId);
-  const [moved] = D.todos.splice(from, 1);
-  D.todos.splice(D.todos.findIndex((t) => t.id === row.dataset.todo), 0, moved);
-  persist();
-});
-document.addEventListener('dragend', () => { dragId = null; render(); });
+document.addEventListener('pointerup', (ev) => { if (ev.pointerId === quickPress?.id) quickStop(true); });
+document.addEventListener('pointercancel', (ev) => { if (ev.pointerId === quickPress?.id) quickStop(false); });
+window.addEventListener('blur', () => quickStop(false));
+document.addEventListener('touchmove', (ev) => { if (quickDrag) ev.preventDefault(); }, { passive: false });
+document.addEventListener('contextmenu', (ev) => { if (quickPress?.touch) ev.preventDefault(); });
+document.addEventListener('dragstart', (ev) => { if (ev.target.closest?.('[data-drag]')) ev.preventDefault(); });
+document.addEventListener('keydown', (ev) => { if (quickDrag && ev.key === 'Escape') { ev.stopPropagation(); quickStop(false); } }, true);
+// Loslassen nach dem Ziehen soll den Link nicht öffnen
+document.addEventListener('click', (ev) => { if (Date.now() - quickEnd < 300 && ev.target.closest('[data-drag]')) { ev.preventDefault(); ev.stopImmediatePropagation(); } }, true);
 
 // Suche
 $('#search').addEventListener('input', (ev) => { query = ev.target.value.trim(); render(); });
@@ -1315,10 +1740,14 @@ document.addEventListener('keydown', (ev) => {
   const typing = ev.target.matches('input, textarea, select, [contenteditable]');
   const modal = $('#modal-root').children.length;
   if (modal) {
-    if (ev.key === 'Escape') closeModal();
+    const ask = $('.modal-ask');
+    if (ask) { if (ev.key === 'Escape') $('[data-ask="stay"]', ask).click(); return; }
+    if (ev.key === 'Escape') leaveModal();
     else $('#modal-root')._onKey?.(ev);
     return;
   }
+  if (ev.key === 'Escape' && $('#sidebar').classList.contains('open')) { sideOpen(false); return; }
+  if (ev.key === 'Escape' && treeIsFull()) { ACTIONS['tree-full'](); return; }
   if (ev.key === 'Escape' && $('#atlas-overlay')) { closeEntryAtlas(); return; }
   if ((ev.ctrlKey && ev.key.toLowerCase() === 'k') || (!typing && ev.key === '/')) {
     ev.preventDefault(); $('#search').focus(); $('#search').select();
@@ -1352,19 +1781,25 @@ window.addEventListener('drop', (ev) => {
 // Speichern beim Schließen, Abgleich bei Rückkehr ins Fenster
 window.addEventListener('pagehide', () => {
   if (!pending) return;
+  keptSet(UNSAVED, D);   // große Datenstände nimmt der Browser beim Schließen nicht mehr an → gilt beim nächsten Start
   fetch('api/data', { method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: D, base: version }) });
 });
 window.addEventListener('focus', syncCheck);
+window.addEventListener('online', syncCheck);
+window.addEventListener('offline', () => { if (window.STATIC) setOnline(false); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncCheck(); });
 setInterval(syncCheck, 60_000);
+setTimeout(syncCheck, 3000);   // gleich nach dem Start: merkt sich, ob der Server per Knopf neu startbar ist
 
 /* ================================================================ Start */
 $$('[data-icon]').forEach((el) => { el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)); });
 // Erst starten, wenn auch log.js, market.js, tree.js, build.js, builds.js und atlas.js geladen sind (sie hängen sich in PAGES ein)
 document.addEventListener('DOMContentLoaded', () => load().then(() => {
+  BACK.init();   // Zurück-Geste (nur Handy-Version)
   render();
   sessionStorage.removeItem('poe2c.navMax');   // alter Verlauf
   navPush();
+  loadLeagues().catch(() => {});   // laufende Liga merken (Trade-Links), auch wenn nicht die Übersicht offen ist
 }).catch((err) => {
   console.error(err);
   $('#content').innerHTML = `<div class="empty"><strong>${L('Daten konnten nicht geladen werden', 'Could not load data')}</strong>${esc(err.message)}</div>`;

@@ -71,7 +71,7 @@ class Updater:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = resp.read(limit + 1)
         if len(body) > limit:
-            raise ValueError("Download zu groß")
+            raise ValueError("Download too large")
         return body
 
     def _check(self):
@@ -139,15 +139,15 @@ class Updater:
                     continue
                 name = info.filename.split("/", 1)[1] if strip else info.filename
                 if not safe(name):
-                    raise ValueError(f"Ungültiger Pfad im Update: {info.filename}")
+                    raise ValueError(f"Invalid path in the update: {info.filename}")
                 if not allowed(name):
                     continue  # z. B. .gitignore – wird nicht installiert
                 total += info.file_size
                 if total > 4 * MAX_ZIP:
-                    raise ValueError("Update entpackt zu groß")
+                    raise ValueError("Unpacked update too large")
                 out[name] = z.read(info)
         if "server.py" not in out or "app/index.html" not in out or "version.py" not in out:
-            raise ValueError("Update unvollständig")
+            raise ValueError("Update incomplete")
         return out
 
     def _program_paths(self):

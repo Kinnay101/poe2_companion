@@ -232,7 +232,7 @@ class AtlasTree:
         if self.line:
             v = next((x for x in self.versions() if x["line"] == self.line), None)
             if not v:
-                raise ValueError(f"Atlas {self.line} gibt es nicht")
+                raise ValueError(f"Atlas {self.line} does not exist")
             if old.get("v") == VERSION and old.get("sha") == v["sha"]:   # Stand unverändert → nur Prüfzeit setzen
                 old["checked"] = time.time()
                 self._write(old)

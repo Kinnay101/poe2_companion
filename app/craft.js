@@ -4,7 +4,7 @@
    Gewichtungen sind Schätzungen der Community – die Spieldateien von PoE2 enthalten keine. */
 (() => {
   const C = { page: null, cat: null, base: null, choose: false, mode: 'calc', data: null, error: null, loading: false, groups: [], tiers: [],
-    ilvl: 82, cap: 3, rarity: 'normal', mods: [], des: null, corrupt: false, targets: {}, open: new Set(), q: '', all: false, prices: null, rune: '', frac: null, catal: '', plan: null,
+    ilvl: 82, cap: 3, rarity: 'normal', mods: [], des: null, corrupt: false, targets: {}, open: new Set(), q: '', all: false, prices: null, rune: '', frac: null, crafted: null, catal: '', plan: null,
     sim: { steps: [], runs: 1000, baseCost: 0 }, simRes: null, simRun: null };
   const STORE = 'poe2c-craft';
   // Höchstzahl Präfixe/Suffixe: selten 3/3, Juwelen nur 2/2 (C.cap, gesetzt in prepare). „any“ = Vaal auf Juwel ignoriert die Grenze.
@@ -35,6 +35,12 @@
     if (c === 'one' || c === 'two' || C.page === 'Quivers') return 'Bloodvial of Komaki';
     return ['Amulets', 'Rings'].includes(C.page) ? 'Bloodvial of Rithva' : null;
   };
+  // Genesis Tree (Breach): Wombgifts „gebären“ dort Ringe und Gürtel; mit den passenden Knoten können diese Minion-/Caster-Mods haben,
+  // die normale Währung nie würfelt. Annahmen: 4 Mods wie bei der Orb of Alchemy, Gewichtung 1000 pro Stufe.
+  const GENESIS = { breach_minion: 'Minion', breach_caster: 'Caster' };
+  const wombgift = () => ({ Rings: 'Signet Wombgift', Belts: 'Banded Wombgift' }[C.page] || null);
+  const GEN_MODS = 4;
+  const genTarget = () => Object.keys(C.targets).some((k) => GENESIS[C.groups.find((g) => g.key === k)?.pool]);
   const isBlood = (i) => T(i).pool === 'bloodmark';
   const sideTag = (t) => (t.gen === 1 ? 'P' : t.gen === 2 ? 'S' : t.gen === 6 ? 'V+' : 'V');
   // Orb of Sacrifice (Atziri): verbessert die Vaal-Verzauberung eines seltenen, corrupted Items und entfernt einen zufälligen Mod – je Item-Art eine Sorte
@@ -84,6 +90,8 @@
   ];
   // für den Datencheck: deckt das Crafting diesen Grundtyp ab?
   window.CRAFT_COVERS = (b) => CATS.some((c) => c.classes.some((k) => k.match(b)));
+  // für die Item-Ansicht der Builds: Seite mit den Mod-Stufen dieses Grundtyps
+  window.CRAFT_PAGE = (b) => CATS.flatMap((c) => c.classes).find((k) => k.match(b))?.page || '';
   const basesOf = (cl) => (ITEMDB?.bases || []).filter(cl.match).sort((a, b) => a[6] - b[6] || a[0].localeCompare(b[0]));
   const findCat = (page) => CATS.find((c) => c.classes.some((k) => k.page === page));
   const findClass = (page) => findCat(page)?.classes.find((k) => k.page === page);
@@ -99,7 +107,7 @@
     if (C.page && !findClass(C.page)) { C.page = null; C.cat = null; C.base = null; }
   }
   function save() {
-    localStorage.setItem(STORE, JSON.stringify({ page: C.page, cat: C.cat, base: C.base, mode: C.mode, flowId: C.flowId, ilvl: C.ilvl, rarity: C.rarity, mods: C.mods, des: C.des, frac: C.frac, catal: C.catal, corrupt: C.corrupt, targets: C.targets, sim: C.sim, rune: C.rune }));
+    localStorage.setItem(STORE, JSON.stringify({ page: C.page, cat: C.cat, base: C.base, mode: C.mode, flowId: C.flowId, ilvl: C.ilvl, rarity: C.rarity, mods: C.mods, des: C.des, frac: C.frac, crafted: C.crafted, catal: C.catal, corrupt: C.corrupt, targets: C.targets, sim: C.sim, rune: C.rune }));
   }
 
   async function loadPage(page) {
@@ -110,18 +118,21 @@
       if (!r.ok) throw new Error(j.error);
       if (C.page !== page) return;
       prepare(j);
-    } catch (err) { C.error = err.message; }
+    } catch (err) {
+      if (C.page !== page) return;   // inzwischen eine andere Klasse gewählt
+      C.error = err.message;
+    }
     C.loading = false; save(); render();
   }
 
   const template = (t) => t.replace(/\((-?[\d.]+)–(-?[\d.]+)\)|-?\d+(\.\d+)?/g, '#');
 
   function prepare(j) {
-    C.data = j;
+    C.data = j; C.simActs = null;   // Aktionen gehören zu den alten Daten
     const byKey = new Map();
     C.tiers = j.mods.map(([gen, lvl, w, fam, text, name, tags, pool = ''], i) => {
       const key = `${gen}|${fam}|${template(text)}`;
-      const t = { i, gen, lvl, w, fam: fam.split('|'), text, name, tags, key, pool };
+      const t = { i, gen, lvl, w, fam: fam.split('|'), text, name, tags, key, pool, est: !!GENESIS[pool] };
       if (!byKey.has(key)) byKey.set(key, { key, gen, fam: t.fam, tiers: [], tags, pool });
       byKey.get(key).tiers.push(t);
       return t;
@@ -137,8 +148,23 @@
         byKey.get(key).tiers.push(t);
       }
       // perfect = entfernt einen zufälligen Mod und fügt den garantierten hinzu (Perfect, Corrupted Essences, Alloys)
-      return { name, tier: t, perfect: pf != null ? !!pf : /^Perfect/.test(name) };
+      // crafted = Liquid Emotions (Juwelen) und Essence of the Breach: höchstens ein Crafted-Mod pro Item; frac = zusätzlich gleich fractured
+      return { name, tier: t, alts: [t], perfect: pf != null ? !!pf : /^Perfect/.test(name), crafted: pf >= 2, frac: pf === 3, emo: pf >= 2 && /Liquid/.test(name) };
     });
+    // Manche Emotions haben zwei Fassungen (Präfix/Suffix) → eine Aktion mit beiden Möglichkeiten
+    C.emotions = [];
+    for (const e of C.essences.filter((x) => x.emo)) {
+      const same = C.emotions.find((x) => x.name === e.name);
+      if (same) same.alts.push(e.tier); else C.emotions.push(e);
+      e.tier.emo = [...(e.tier.emo || []), e.name];
+      const m = e.tier.text.match(/^\+1 (Prefix|Suffix) Modifiers? allowed$/i);
+      if (m) e.tier.extra = m[1].toLowerCase() === 'prefix' ? 1 : 2;   // Contempt: ein Platz mehr auf der anderen Seite
+    }
+    C.essences = C.essences.filter((x) => !x.emo);
+    C.hasExtra = C.tiers.some((t) => t.extra);
+    C.hasCrafted = C.emotions.length > 0 || C.essences.some((e) => e.crafted);
+    const est = j.est || {}, estAll = [...(est.same || []), ...(est.fam || []), ...(est.none || [])];
+    for (const i of estAll) C.tiers[i].est = true;   // Gewichtung fehlt bei poe2db, ergänzt in craftdb.py
     C.groups = [...byKey.values()];
     for (const g of C.groups) {
       g.tiers.sort((a, b) => b.lvl - a.lvl);
@@ -147,6 +173,7 @@
       g.label = g.tiers[0].text;
     }
     C.groups.sort((a, b) => a.gen - b.gen || !!a.pool - !!b.pool || b.w - a.w);
+    C.hasGenesis = !!wombgift() && C.groups.some((g) => GENESIS[g.pool]);
     C.pools = [...new Set(C.groups.map((g) => g.pool).filter((x) => RUNES[x]))];
     if (C.rune && !C.pools.includes(C.rune)) C.rune = '';
     C.mods = C.pendingMods ? fromPairs(C.pendingMods) : C.mods.filter((i) => C.tiers[i]);
@@ -155,10 +182,13 @@
     if (C.pendingFrac !== undefined) C.frac = C.pendingFrac ? fromPairs([C.pendingFrac])[0] ?? null : null;
     if (C.frac != null && !C.mods.includes(C.frac)) C.frac = null;
     C.pendingFrac = undefined;
+    if (C.pendingCrafted !== undefined) C.crafted = C.pendingCrafted ? fromPairs([C.pendingCrafted])[0] ?? null : null;
+    if (C.crafted != null && !C.mods.includes(C.crafted)) C.crafted = null;
+    C.pendingCrafted = undefined;
     if (C.mods.some((i) => C.tiers[i].gen > 2)) C.corrupt = true;
     C.pendingMods = null; C.pendingDes = undefined;
     C.hasVaal = C.groups.some((g) => g.pool === 'corrupted');
-    // Vaal-Verzauberung → verbesserte Version (Orb of Sacrifice): Code „CorruptionX“ ↔ „CorruptionUpgradeX“
+    // Vaal-Verzauberung → verbesserte Version (Orb of Sacrifice): Code „CorruptionX“ und „CorruptionUpgradeX“
     const upBy = new Map(C.tiers.filter((t) => t.gen === 6).map((t) => [t.name, t]));
     C.up = new Map(C.tiers.filter((t) => t.gen === 5 && upBy.has(t.name.replace(/^Corruption/, 'CorruptionUpgrade'))).map((t) => [t.i, upBy.get(t.name.replace(/^Corruption/, 'CorruptionUpgrade')).i]));
     if (C.catal && !catHere()) C.catal = '';
@@ -171,6 +201,13 @@
   const T = (i) => C.tiers[i];
   const isEx = (i) => T(i).gen <= 2;   // Präfix/Suffix (nicht Verzauberung)
   const sides = (mods) => mods.reduce((c, i) => (isEx(i) && c[T(i).gen - 1]++, c), [0, 0]);
+  /** Höchstzahl [Präfixe, Suffixe] – selten: ein Contempt-Mod erlaubt einen Platz mehr auf der anderen Seite */
+  function lim(mods, rarity = 'rare') {
+    const m = [...MAX[rarity]];
+    if (C.hasExtra && rarity === 'rare') for (const i of mods) if (T(i).extra) m[T(i).extra - 1]++;
+    return m;
+  }
+  const room = (mods) => { const m = lim(mods); return m[0] + m[1]; };
   const clash = (mods, t) => mods.some((i) => isEx(i) && T(i).fam.some((f) => t.fam.includes(f)));
   const live = (t) => !t.pool || t.pool === C.rune;   // Rune-Mods nur mit passender Rune
   const hits = (mods) => new Set(mods.filter((i) => C.targets[T(i).key] && T(i).tier <= C.targets[T(i).key]).map((i) => T(i).key));
@@ -179,7 +216,7 @@
   /** Tags der vorhandenen Mods (Omen of Homogenising: neuer Mod hat einen davon) */
   const modTags = (mods) => new Set(mods.filter(isEx).flatMap((i) => T(i).group.tags));
   function pool(mods, rarity, { minLvl = 0, side = 0, homog = false, cat = false } = {}) {
-    const used = sides(mods), max = MAX[rarity], tags = homog && modTags(mods);
+    const used = sides(mods), max = lim(mods, rarity), tags = homog && modTags(mods);
     const list = [], ws = [];
     let total = 0;
     for (const t of C.tiers) {
@@ -215,6 +252,19 @@
     }
     return out;
   }
+  /** Liquid Emotion auf ein seltenes Juwel: zufälliger Mod raus, garantierter Crafted-Mod rein – alle möglichen Ausgänge [{mods, t, w}].
+      Entfernt wird nur, was Platz für den neuen Mod schafft; passen beide Fassungen einer Emotion, sind sie gleich wahrscheinlich (Annahmen).
+      Nicht anwendbar, solange schon ein Crafted-Mod drauf ist (bzw. bei Contempt ein fractured Mod). */
+  function emotionOuts(e, { mods, f, k }) {
+    if (!mods.length || k != null || (e.frac && f != null)) return [];
+    const out = [];
+    for (const x of mods.filter((i) => isEx(i) && i !== f)) {
+      const rest = mods.filter((i) => i !== x), max = lim(rest);
+      const fit = e.alts.filter((t) => t.lvl <= C.ilvl && !clash(rest, t) && sides(rest)[t.gen - 1] < max[t.gen - 1]);
+      for (const t of fit) out.push({ mods: [...rest, t.i], t, w: 1 / fit.length });
+    }
+    return out;
+  }
   /** Zufallsstichprobe (Orb of Alchemy: 4 Mods) */
   function sample(rarity, count, order) {
     const runs = 6000, out = [];
@@ -235,7 +285,7 @@
 
   /** Fehlende Ziele passen nicht mehr (Platz voll oder gleiche Mod-Gruppe in schlechter Stufe belegt) */
   function blocked(mods) {
-    const got = hits(mods), used = sides(mods);
+    const got = hits(mods), used = sides(mods), max = lim(mods);
     const need = [0, 0];
     for (const [k, min] of Object.entries(C.targets)) {
       if (got.has(k)) continue;
@@ -243,8 +293,10 @@
       if (!g || g.gen > 2) continue;
       if (mods.some((i) => isEx(i) && !got.has(T(i).key) && T(i).fam.some((f) => g.fam.includes(f)))) return true;
       need[g.gen - 1]++;
+      const x = g.tiers[0].extra;
+      if (x) max[x - 1]++;
     }
-    return need[0] > C.cap - used[0] || need[1] > C.cap - used[1];
+    return need[0] > max[0] - used[0] || need[1] > max[1] - used[1];
   }
 
   function evaluate(dist) {
@@ -262,9 +314,11 @@
     return r;
   }
 
+  const emoNote = (e) => [L('entfernt zufälligen Mod, fügt garantierten Crafted-Mod hinzu', 'removes a random mod, adds a guaranteed crafted mod'),
+    e.alts.length > 1 ? L('Präfix- oder Suffix-Fassung (Annahme: je 50 %)', 'prefix or suffix version (assumption: 50% each)') : '', e.frac ? L('wird gleich fractured', 'becomes fractured') : ''].filter(Boolean).join(', ');
   const TIERS3 = [['', 0], ['Greater ', 1], ['Perfect ', 2]];
   /** Alle sinnvollen nächsten Schritte für den aktuellen Zustand */
-  const calcState = () => ({ r: C.rarity, mods: [...C.mods], d: C.des ?? undefined, f: C.frac ?? undefined, c: !!C.corrupt, q: !!C.catal });
+  const calcState = () => ({ r: C.rarity, mods: [...C.mods], d: C.des ?? undefined, f: C.frac ?? undefined, k: C.crafted ?? undefined, c: !!C.corrupt, q: !!C.catal });
   function actions() {
     const mods = C.mods, n = mods.length, [p, s] = sides(mods), list = [];
     const start = [{ p: 1, mods }];
@@ -274,7 +328,7 @@
       const st = calcState();
       for (const a of simActs()) {
         if (!re.test(a.id)) continue;
-        const runs = a.id === 'annl' ? 1 : /^vaal/.test(a.id) ? 4000 : 1200, dist = [];
+        const runs = a.id === 'annl' ? 1 : /^(vaal|gen)/.test(a.id) ? 4000 : 1200, dist = [];
         for (let k = 0; k < runs; k++) { const r = a.run(st); if (!r) break; dist.push({ p: 1 / runs, mods: r.mods }); }
         if (dist.length === runs) add(a.name, a.cost, dist, a.note || '');
       }
@@ -289,6 +343,7 @@
       add('Orb of Alchemy + Omen of Sinistral Alchemy', ['Orb of Alchemy', 'Omen of Sinistral Alchemy'], sample('rare', 4, [1, 1, 1, 2]), L('3 Präfixe, 1 Suffix (simuliert)', '3 prefixes, 1 suffix (simulated)'));
       add('Orb of Alchemy + Omen of Dextral Alchemy', ['Orb of Alchemy', 'Omen of Dextral Alchemy'], sample('rare', 4, [1, 2, 2, 2]), L('1 Präfix, 3 Suffixe (simuliert)', '1 prefix, 3 suffixes (simulated)'));
     }
+    if (C.rarity === 'normal' && genTarget()) sampled(/^gen/);   // Geburt am Genesis Tree
     if (C.rarity === 'magic') {
       if (n < 2) for (const [pre, k] of TIERS3) {
         const minLvl = [0, 44, 70][k];
@@ -305,19 +360,20 @@
       }
       for (const e of C.essences.filter((x) => !x.perfect)) {
         const t = e.tier;
-        if (!C.targets[t.key] || t.lvl > C.ilvl || clash(mods, t) || sides(mods)[t.gen - 1] >= C.cap) continue;
+        if (!C.targets[t.key] || t.lvl > C.ilvl || clash(mods, t) || sides(mods)[t.gen - 1] >= lim(mods)[t.gen - 1]) continue;
         add(e.name, [e.name], [{ p: 1, mods: [...mods, t.i] }], L('garantierter Mod, wird selten', 'guaranteed mod, becomes rare'));
       }
     }
     if (C.rarity === 'rare') {
-      if (n < 2 * C.cap) for (const [pre, k] of TIERS3) {
+      const max = lim(mods), all = max[0] + max[1];
+      if (n < all) for (const [pre, k] of TIERS3) {
         const minLvl = [0, 35, 50][k], lv = minLvl ? L(`ab Stufe ${minLvl}`, `level ${minLvl}+`) : '';
         add(`${pre}Exalted Orb`, [`${pre}Exalted Orb`], addOne(start, 'rare', { minLvl }), lv);
-        if (p < C.cap) add(`${pre}Exalted Orb + Omen of Sinistral Exaltation`, [`${pre}Exalted Orb`, 'Omen of Sinistral Exaltation'], addOne(start, 'rare', { minLvl, side: 1 }), [L('nur Präfix', 'prefix only'), lv].filter(Boolean).join(', '));
-        if (s < C.cap) add(`${pre}Exalted Orb + Omen of Dextral Exaltation`, [`${pre}Exalted Orb`, 'Omen of Dextral Exaltation'], addOne(start, 'rare', { minLvl, side: 2 }), [L('nur Suffix', 'suffix only'), lv].filter(Boolean).join(', '));
+        if (p < max[0]) add(`${pre}Exalted Orb + Omen of Sinistral Exaltation`, [`${pre}Exalted Orb`, 'Omen of Sinistral Exaltation'], addOne(start, 'rare', { minLvl, side: 1 }), [L('nur Präfix', 'prefix only'), lv].filter(Boolean).join(', '));
+        if (s < max[1]) add(`${pre}Exalted Orb + Omen of Dextral Exaltation`, [`${pre}Exalted Orb`, 'Omen of Dextral Exaltation'], addOne(start, 'rare', { minLvl, side: 2 }), [L('nur Suffix', 'suffix only'), lv].filter(Boolean).join(', '));
         if (n && !k) add('Exalted Orb + Omen of Homogenising Exaltation', ['Exalted Orb', 'Omen of Homogenising Exaltation'], addOne(start, 'rare', { homog: true }), L('Mod mit gleichem Tag wie ein vorhandener', 'mod sharing a tag with an existing one'));
         if (!k && C.catal) add('Exalted Orb + Omen of Catalysing Exaltation', ['Exalted Orb', 'Omen of Catalysing Exaltation'], addOne(start, 'rare', { cat: true }), L(`${CATALYSTS[C.catal][0]}-Mods × ${CAT_MULT} (20 % Qualität, wird verbraucht)`, `${CATALYSTS[C.catal][0]} mods × ${CAT_MULT} (20% quality, consumed)`));
-        if (n < 2 * C.cap - 1) add(`${pre}Exalted Orb + Omen of Greater Exaltation`, [`${pre}Exalted Orb`, 'Omen of Greater Exaltation'], addOne(addOne(start, 'rare', { minLvl }), 'rare', { minLvl }), [L('2 Mods', '2 mods'), lv].filter(Boolean).join(', '));
+        if (n < all - 1) add(`${pre}Exalted Orb + Omen of Greater Exaltation`, [`${pre}Exalted Orb`, 'Omen of Greater Exaltation'], addOne(addOne(start, 'rare', { minLvl }), 'rare', { minLvl }), [L('2 Mods', '2 mods'), lv].filter(Boolean).join(', '));
       }
       if (n) {
         for (const [pre, k] of TIERS3) {
@@ -339,14 +395,19 @@
       }
       for (const e of C.essences.filter((x) => x.perfect)) {
         const t = e.tier;
-        if (!C.targets[t.key] || t.lvl > C.ilvl || !n) continue;
+        if (!C.targets[t.key] || t.lvl > C.ilvl || !n || (e.crafted && C.crafted != null) || (e.frac && C.frac != null)) continue;
         for (const [side, om, note] of [[0, '', L('entfernt zufälligen Mod, fügt garantierten hinzu', 'removes a random mod, adds a guaranteed one')],
           [1, 'Omen of Sinistral Crystallisation', L('entfernt einen Präfix, fügt garantierten hinzu', 'removes a prefix, adds a guaranteed one')],
           [2, 'Omen of Dextral Crystallisation', L('entfernt einen Suffix, fügt garantierten hinzu', 'removes a suffix, adds a guaranteed one')]]) {
           if (side && !sides(mods)[side - 1]) continue;
-          const dist = removeOne(start, { side }).map((o) => (o.fail || clash(o.mods, t) || sides(o.mods)[t.gen - 1] >= C.cap ? { ...o, fail: true } : { p: o.p, mods: [...o.mods, t.i] }));
+          const dist = removeOne(start, { side }).map((o) => (o.fail || clash(o.mods, t) || sides(o.mods)[t.gen - 1] >= lim(o.mods)[t.gen - 1] ? { ...o, fail: true } : { p: o.p, mods: [...o.mods, t.i] }));
           add(om ? `${e.name} + ${om}` : e.name, om ? [e.name, om] : [e.name], dist, note);
         }
+      }
+      for (const e of C.emotions) {
+        if (!e.alts.some((t) => C.targets[t.key])) continue;
+        const outs = emotionOuts(e, { mods, f: C.frac, k: C.crafted }), tot = outs.reduce((x, o) => x + o.w, 0);
+        if (tot) add(e.name, [e.name], outs.map((o) => ({ p: o.w / tot, mods: o.mods })), emoNote(e));
       }
     }
     // Desecrate (Knochen, Altered Collarbone, Putrefaction) und Vaal Orb: Verteilung per Stichprobe aus dem Simulator
@@ -362,9 +423,14 @@
     return list;
   }
 
+  /** Gibt es diese Gruppe (ab der Mindest-Stufe) nur als Crafted-Mod? */
+  const craftedOnly = (g, min) => {
+    const ok = (t) => t.group === g && t.tier <= min;
+    return g.gen <= 2 && !g.tiers.some((t) => ok(t) && t.w) && !C.essences.some((e) => !e.crafted && ok(e.tier)) && [...C.emotions, ...C.essences.filter((e) => e.crafted)].some((e) => e.alts.some(ok));
+  };
   /** Ist das Ziel überhaupt möglich? */
   function feasibility() {
-    const issues = [], keys = Object.keys(C.targets);
+    const issues = [], notes = [], keys = Object.keys(C.targets);
     if (!keys.length) return null;
     const need = [0, 0];
     const gs = keys.map((k) => C.groups.find((g) => g.key === k)).filter(Boolean);
@@ -375,7 +441,7 @@
       if (t && Math.min(...best) > C.ilvl) issues.push(L(`„${short(g.label)}“ braucht Item-Level ${Math.min(...best)}`, `“${short(g.label)}” needs item level ${Math.min(...best)}`));
       if (g.pool && g.pool !== C.rune && RUNES[g.pool]) issues.push(L(`„${short(g.label)}“ rollt nur mit ${RUNES[g.pool].name} im Sockel`, `“${short(g.label)}” only rolls with ${RUNES[g.pool].name} socketed`));
       if (g.gen === 6 && !C.hasSac) issues.push(L(`„${short(g.label)}“ gibt es nur per Orb of Sacrifice`, `“${short(g.label)}” only via Orb of Sacrifice`));
-      if (g.gen !== 6 && g.tiers.every((x) => x.essOnly || !x.w) && !C.essences.some((e) => e.tier.group === g)) issues.push(L(`„${short(g.label)}“ kann nicht zufällig erscheinen`, `“${short(g.label)}” can’t roll randomly`));
+      if (g.gen !== 6 && g.tiers.every((x) => x.essOnly || !x.w) && ![...C.essences, ...C.emotions].some((e) => e.alts.some((x) => x.group === g))) issues.push(L(`„${short(g.label)}“ kann nicht zufällig erscheinen`, `“${short(g.label)}” can’t roll randomly`));
     }
     const des = gs.filter((g) => g.pool === 'desecrated'), cor = gs.filter((g) => g.gen > 2);
     if (des.length > 1) issues.push(L('Nur ein Desecrated-Mod pro Item möglich', 'Only one desecrated mod per item'));
@@ -383,18 +449,26 @@
     if (bl.length > 1) issues.push(L('Nur ein Bloodmark pro Item möglich', 'Only one bloodmark per item'));
     if (bl.length && !bloodVial()) issues.push(L('Für diese Item-Klasse gibt es keine Bloodvial', 'No bloodvial for this item class'));
     if (cor.length > 1) issues.push(L('Nur eine Vaal-Verzauberung pro Item möglich', 'Only one Vaal enchantment per item'));
-    if (need[0] > C.cap) issues.push(L(`${need[0]} Präfixe gewünscht – höchstens ${C.cap} möglich`, `${need[0]} prefixes wanted – at most ${C.cap} possible`));
-    if (need[1] > C.cap) issues.push(L(`${need[1]} Suffixe gewünscht – höchstens ${C.cap} möglich`, `${need[1]} suffixes wanted – at most ${C.cap} possible`));
+    // Ziele, die es nur als Crafted-Mod gibt (Liquid Emotion, Essence of the Breach)
+    const only = gs.filter((g) => craftedOnly(g, C.targets[g.key]));
+    if (only.length > 1) issues.push(L(`Nur ein Crafted-Mod pro Item möglich – ${only.map((g) => `„${short(g.label)}“`).join(' und ')} gehen nicht zusammen`, `Only one crafted mod per item – ${only.map((g) => `“${short(g.label)}”`).join(' and ')} can’t be combined`));
+    const gen = gs.filter((g) => GENESIS[g.pool]);
+    if (new Set(gen.map((g) => g.pool)).size > 1) notes.push(L('Minion- und Caster-Mods zusammen: dafür müssen am Genesis Tree beide Knoten aktiv sein.', 'Minion and caster mods together: both nodes must be allocated on the Genesis Tree.'));
+    if (gen.length) notes.push(L(`Genesis-Tree-Mods bekommt ein Item nur bei der Geburt (${wombgift()}). Exalted, Chaos & Co. können sie nicht hinzufügen.`, `An item only gets Genesis Tree mods at birth (${wombgift()}). Exalted, Chaos etc. can’t add them.`));
+    const cap = [C.cap, C.cap];
+    for (const g of gs) if (g.tiers[0].extra) cap[g.tiers[0].extra - 1]++;
+    if (need[0] > cap[0]) issues.push(L(`${need[0]} Präfixe gewünscht – höchstens ${cap[0]} möglich`, `${need[0]} prefixes wanted – at most ${cap[0]} possible`));
+    if (need[1] > cap[1]) issues.push(L(`${need[1]} Suffixe gewünscht – höchstens ${cap[1]} möglich`, `${need[1]} suffixes wanted – at most ${cap[1]} possible`));
     for (let a = 0; a < gs.length; a++) for (let b = a + 1; b < gs.length; b++)
       if ((gs[a].gen > 2) === (gs[b].gen > 2) && gs[a].fam.some((f) => gs[b].fam.includes(f))) issues.push(L(`„${short(gs[a].label)}“ und „${short(gs[b].label)}“ schließen sich aus`, `“${short(gs[a].label)}” and “${short(gs[b].label)}” exclude each other`));
     // Chance, dass ein zufälliger Mod (Exalted, volles Item-Level) ein bestimmtes Ziel trifft
     const per = gs.map((g) => {
-      if (g.pool === 'desecrated' || g.pool === 'corrupted' || g.pool === 'bloodmark') return { g, p: null };
+      if (g.pool === 'desecrated' || g.pool === 'corrupted' || g.pool === 'bloodmark' || GENESIS[g.pool] || craftedOnly(g, C.targets[g.key])) return { g, p: null };
       const { list, total } = pool([], 'rare', { side: g.gen });
       const w = list.filter((t) => t.group === g && t.tier <= C.targets[g.key]).reduce((s, t) => s + t.w, 0);
       return { g, p: total ? w / total : 0 };
     });
-    return { ok: !issues.length, issues, need, per };
+    return { ok: !issues.length, issues, notes, need, per };
   }
 
   /* ---------------------------------------------------------- Item-Text */
@@ -402,10 +476,11 @@
     const item = parseItemText(text);
     if (!item) return null;
     const ilvl = text.match(/(Item Level|Gegenstandsstufe):\s*(\d+)/i);
-    const lines = item.mods.filter((m) => m.k === 'mod').map((m) => m.t);
-    const fr = new Set(String(text).split(/\r?\n/).filter((l) => /\(fractured\)\s*$/i.test(l)).map((l) => l.replace(/\s*\(fractured\)\s*$/i, '').trim()));
+    const lines = item.mods.filter((m) => m.k === 'mod' || m.k === 'crafted').map((m) => m.t);
+    const cr = new Set(item.mods.filter((m) => m.k === 'crafted').map((m) => m.t));
+    const fr = new Set(String(text).split(/\r?\n/).filter((l) => /\(fractured\)/i.test(l)).map((l) => l.replace(/(\s*\((crafted|fractured|desecrated)\))+\s*$/i, '').trim()));
     const found = [], unknown = [];
-    let frac = null;
+    let frac = null, crafted = null;
     const re = (t) => {
       const ranges = [];
       const src = t.split(' / ').map((seg) => '^' + seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -431,14 +506,14 @@
         const score = (fit ? 1000 : 0) + c.src.length * 100 - c.t.tier;
         if (!best || score > best.score) best = { c, idx, score };
       }
-      if (best) { best.idx.forEach((j) => used.add(j)); found.push(best.c.t.i); if (best.idx.some((j) => fr.has(lines[j]))) frac = best.c.t.i; }
+      if (best) { best.idx.forEach((j) => used.add(j)); found.push(best.c.t.i); if (best.idx.some((j) => fr.has(lines[j]))) frac = best.c.t.i; if (best.idx.some((j) => cr.has(lines[j]))) crafted = best.c.t.i; }
       else unknown.push(lines[li]);
     }
     const rm = text.match(/Can roll (\w+) modifiers/i);
     const rune = (rm && Object.keys(RUNES).find((k) => RUNES[k].pool.toLowerCase() === rm[1].toLowerCase())) || '';
     const des = found.find((i) => T(i).pool === 'desecrated') ?? null;
     const corrupt = /^\s*(Corrupted|Verderbt)\s*$/mi.test(text);
-    return { rarity: ['normal', 'magic', 'rare'].includes(item.rarity) ? item.rarity : 'rare', ilvl: ilvl ? +ilvl[2] : null, mods: found.filter((i) => T(i).gen <= 2), unknown, cls: item.cls, rune, des, frac, corrupt };
+    return { rarity: ['normal', 'magic', 'rare'].includes(item.rarity) ? item.rarity : 'rare', ilvl: ilvl ? +ilvl[2] : null, mods: found.filter((i) => T(i).gen <= 2), unknown, cls: item.cls, rune, des, frac, crafted, corrupt };
   }
 
   /* ---------------------------------------------------------- Preise */
@@ -446,7 +521,7 @@
     if (C.prices) return C.prices;
     if (typeof loadPrices !== 'function') return null;
     const map = {};
-    for (const type of ['Currency', 'Ritual', 'Essences', 'Runes', 'Abyss']) {
+    for (const type of ['Currency', 'Ritual', 'Essences', 'Runes', 'Abyss', 'Delirium', 'Forgemarks']) {
       try {
         const data = await loadPrices(type);
         for (const i of data?.items || []) map[i.name.toLowerCase()] = i.value;
@@ -480,14 +555,14 @@
       <label class="cr-ilvl">${L('Item-Level', 'Item level')} <input type="number" min="1" max="100" value="${C.ilvl}" data-change="craft-ilvl"></label>
       <button class="btn btn-sm" data-action="craft-paste">${icon('download')}${L('Item-Text einfügen', 'Paste item text')}</button>`;
     let body;
-    if (C.error) body = emptyBox(L('Mod-Daten konnten nicht geladen werden', 'Could not load mod data'), esc(C.error), false);
+    if (C.error) body = selector() + emptyBox(L('Mod-Daten konnten nicht geladen werden', 'Could not load mod data'), `${esc(C.error)}<br><br><button class="btn btn-sm" data-action="craft-retry">${icon('refresh')}${L('Erneut versuchen', 'Try again')}</button>`, false);
     // Gruppe gewechselt, aber noch keine neue Klasse/Basis gewählt (auch nach Neuladen: „choose“ wird nicht gespeichert)
     // → nur die Auswahl zeigen, nicht die Mods des alten Items unter der neuen Gruppe
     else if (!C.page || !C.base || C.choose || (C.cat && findCat(C.page)?.id !== C.cat)) body = selector();
     else if (C.loading || !C.data) body = selector() + `<div class="loading-box"><span class="spinner"></span>${L('Lade Mods von poe2db …', 'Loading mods from poe2db …')}</div>`;
-    else if (C.mode === 'sim') body = selector() + simView();
-    else if (C.mode === 'plan') body = selector() + planView();
-    else body = selector() + `<div class="cr-grid"><div class="cr-mods">${modList()}</div><div class="cr-side">${itemBox()}${goalBox()}${stepBox()}</div></div>`;
+    else if (C.mode === 'sim') body = selector() + weightHint() + simView();
+    else if (C.mode === 'plan') body = selector() + weightHint() + planView();
+    else body = selector() + weightHint() + `<div class="cr-grid"><div class="cr-mods">${modList()}</div><div class="cr-side">${itemBox()}${goalBox()}${stepBox()}</div></div>`;
     el.innerHTML = pageHead(L('Crafting', 'Crafting'), L('Chance pro Schritt aus den Mod-Gewichtungen. Gewichtungen sind Schätzungen der Community (poe2db) – die Spieldateien enthalten keine.', 'Chance per step from mod weights. Weights are community estimates (poe2db) – the game files contain none.'), tools) + body;
     const s = $('#cr-search', el);
     // Nur die Liste neu zeichnen, nicht das Suchfeld (sonst geht der Listener verloren)
@@ -518,6 +593,20 @@
     return html + '</section>';
   }
 
+  /** Wie verlässlich sind die Chancen dieser Item-Klasse? (poe2db hat nicht für alle Mods eine Gewichtung) */
+  function weightHint() {
+    const d = C.data, rows = C.tiers.filter((t) => !t.pool && !t.essOnly && t.gen < 3), n = rows.length;
+    if (!d || !n) return '';
+    const none = d.est?.none?.length || 0, like = (d.est?.same?.length || 0) + (d.est?.fam?.length || 0);
+    let msg = '';
+    if (!rows.some((t) => t.w)) msg = L('Für diese Item-Klasse gibt es keine Gewichtungen – die App zeigt nur, welche Mods möglich sind. Chancen, Planer und Simulator gehen hier nicht.', 'There are no weights for this item class – the app only shows which mods are possible. Chances, planner and simulator don’t work here.');
+    else if (none >= n / 2) msg = L('Für diese Item-Klasse kennt poe2db keine Gewichtungen. Die App behandelt fast alle Stufen als gleich wahrscheinlich – die Chancen sind nur ein grober Anhaltspunkt.', 'poe2db has no weights for this item class. The app treats almost all tiers as equally likely – chances are only a rough guide.');
+    else if (none + like === n) msg = L(`Für diese ganze Item-Klasse steht auf poe2db bei jeder Mod-Stufe nur der Platzhalter 1, keine echte Gewichtung. Die App nimmt darum die Werte gleicher Mods von ähnlichen Items (mit ~ markiert)${none ? `, ${none} von ${n} sind eine Annahme` : ''}.`, `For this whole item class poe2db only lists the placeholder 1 on every mod tier, not a real weight. The app therefore uses the values of the same mods on similar items (marked with ~)${none ? `; ${none} of ${n} are an assumption` : ''}.`);
+    else if (none + like) msg = L(`Bei ${none + like} von ${n} Mod-Stufen fehlt die Gewichtung auf poe2db (mit ~ markiert).${like ? ` ${like} sind von ähnlichen Items übernommen.` : ''}${none ? ` ${none} sind eine Annahme.` : ''}`, `${none + like} of ${n} mod tiers have no weight on poe2db (marked with ~).${like ? ` ${like} are taken from similar items.` : ''}${none ? ` ${none} are an assumption.` : ''}`);
+    if (d.fixed === false) msg += (msg ? ' ' : '') + L('Die Mod-Liste dieser Schildart ist gerade unvollständig, weil die Spieldaten nicht erreichbar waren.', 'The mod list for this shield type is incomplete right now because the game data could not be reached.');
+    return msg ? `<p class="cr-weights">${icon('activity')}<span>${msg}</span></p>` : '';
+  }
+
   function modSides() {
     const q = C.q.trim().toLowerCase();
     const has = new Set(C.mods.map((i) => T(i).key));
@@ -530,6 +619,7 @@
       if (g.pool === 'corruption_upgrade') return `<span class="cr-tag vaal" title="${L(`Nur per ${SACRIFICE[boneKind()] || 'Orb of Sacrifice'}: verbessert die Vaal-Verzauberung auf einem corrupted Item`, `Only via ${SACRIFICE[boneKind()] || 'Orb of Sacrifice'}: upgrades the Vaal enchantment on a corrupted item`)}">Sacrifice</span>`;
       if (g.pool === 'breach_otherworldly') return `<span class="cr-tag des" title="${L('Nur per Altered Collarbone – beim Aufdecken als Option möglich', 'Only via Altered Collarbone – can be offered when revealing')}">Otherworldly</span>`;
       if (g.pool === 'bloodmark') return `<span class="cr-tag blood" title="${L(`Nur per ${bloodVial() || 'Bloodvial'}: ersetzt einen Suffix deiner Wahl durch einen zufälligen Bloodmark-Mod (Annahme: alle gleich wahrscheinlich, einer pro Item)`, `Only via ${bloodVial() || 'Bloodvial'}: replaces a suffix of your choice with a random bloodmark mod (assumption: all equally likely, one per item)`)}">Bloodmark</span>`;
+      if (GENESIS[g.pool]) return `<span class="cr-tag gen" title="${L(`Nur auf Items, die am Genesis Tree geboren wurden (${wombgift()}) – Währung würfelt diesen Mod nicht. Gewichtung unbekannt, alle Stufen gelten als gleich wahrscheinlich.`, `Only on items birthed at the Genesis Tree (${wombgift()}) – currency can’t roll this mod. Weight unknown, all tiers count as equally likely.`)}">Genesis · ${GENESIS[g.pool]}</span>`;
       if (g.pool === 'corrupted') return `<span class="cr-tag vaal" title="${L('Nur per Vaal Orb: 1 von 4 Ausgängen ist eine Verzauberung', 'Only via Vaal Orb: 1 of 4 outcomes is an enchantment')}">Vaal</span>`;
       return '';
     };
@@ -543,14 +633,14 @@
           const open = C.open.has(g.key), target = C.targets[g.key];
           return `<div class="cr-group ${target ? 'is-target' : ''} ${has.has(g.key) ? 'is-on' : ''}">
             <div class="cr-row" data-action="craft-open" data-key="${esc(g.key)}">
-              <span class="cr-chev">${open ? '▾' : '▸'}</span>
-              <span class="cr-text">${esc(g.label)}${g.tiers.every((t) => t.essOnly) ? ` <span class="cr-tag">${L('nur Essenz', 'essence only')}</span>` : ''}${RUNES[g.pool] ? ` <span class="cr-tag ${g.pool === C.rune ? 'on' : ''}" title="${L(`Rollt nur mit ${RUNES[g.pool].name} im Sockel`, `Only rolls with ${RUNES[g.pool].name} socketed`)}">${RUNES[g.pool].pool}</span>` : ''} ${special(g)}</span>
-              <span class="cr-meta">${avail.length}/${g.tiers.length} ${L('Stufen', 'tiers')} · ${g.gen === 6 ? '–' : g.pool === 'corrupted' ? (enchW ? pct(0.25 * w / enchW) : '–') : total && live(g) ? pct(w / total) : '–'}</span>
+              <span class="cr-chev">${icon(open ? 'caretDown' : 'right')}</span>
+              <span class="cr-text">${esc(g.label)}${g.tiers.every((t) => t.essOnly) ? ` <span class="cr-tag" ${g.tiers[0].emo ? `title="${esc(g.tiers[0].emo.join(', '))}"` : ''}>${g.tiers[0].emo ? L('nur Liquid Emotion', 'liquid emotion only') : L('nur Essenz', 'essence only')}</span>` : ''}${RUNES[g.pool] ? ` <span class="cr-tag ${g.pool === C.rune ? 'on' : ''}" title="${L(`Rollt nur mit ${RUNES[g.pool].name} im Sockel`, `Only rolls with ${RUNES[g.pool].name} socketed`)}">${RUNES[g.pool].pool}</span>` : ''} ${special(g)}</span>
+              <span class="cr-meta">${avail.length}/${g.tiers.length} ${L('Stufen', 'tiers')} · ${g.gen === 6 ? '–' : g.pool === 'corrupted' ? (enchW ? pct(0.25 * w / enchW) : '–') : total && live(g) ? (w && avail.some((t) => t.est) ? '~' : '') + pct(w / total) : '–'}</span>
               ${target ? `<span class="cr-badge">${L('Ziel', 'Target')} T${target}+</span>` : ''}
             </div>
             ${open ? `<table class="cr-tiers"><tbody>${g.tiers.map((t) => `<tr class="${t.lvl > C.ilvl ? 'off' : ''} ${target && t.tier <= target ? 'hit' : ''}">
-              <td class="t">T${t.tier}</td><td class="lv">${L('St.', 'Lv')} ${t.lvl}</td><td>${esc(t.text)}<small>${esc(t.name)}</small></td>
-              <td class="num">${t.w ? fmtNum(t.w) : '–'}</td>
+              <td class="t">T${t.tier}</td><td class="lv">${L('St.', 'Lv')} ${t.lvl}</td><td>${esc(t.text)}<small>${esc(t.name)}${t.emo && !t.emo.includes(t.name) ? `${t.name ? ' · ' : ''}${L('auch per', 'also via')} ${esc(t.emo.join(', '))}` : ''}</small></td>
+              <td class="num">${t.w ? (t.est ? '~' : '') + fmtNum(t.w) : '–'}</td>
               <td class="act"><button class="btn btn-xs ${target === t.tier ? 'btn-primary' : ''}" data-action="craft-target" data-key="${esc(g.key)}" data-tier="${t.tier}" title="${L('Ziel: diese Stufe oder besser', 'Target: this tier or better')}">${icon('target')}</button>
                 <button class="btn btn-xs" data-action="craft-addmod" data-i="${t.i}" title="${L('Liegt schon auf meinem Item', 'Already on my item')}">${icon('plus')}</button></td></tr>`).join('')}</tbody></table>` : ''}
           </div>`;
@@ -560,12 +650,12 @@
   }
   function modList() {
     return `<label class="search inline-search">${icon('search')}<input id="cr-search" placeholder="${L('Mods suchen (z. B. Leben, Resistenz) …', 'Search mods (e.g. life, resistance) …')}" value="${esc(C.q)}"></label>
-      <p class="muted small">${L('Klick auf einen Mod zeigt seine Stufen. ◎ = als Ziel (diese Stufe oder besser), + = liegt schon auf deinem Item. Prozent = Anteil an allen Präfixen bzw. Suffixen bei diesem Item-Level.', 'Click a mod to see its tiers. ◎ = target (this tier or better), + = already on your item. Percent = share of all prefixes or suffixes at this item level.')}</p>
+      <p class="muted small">${L(`Klick auf einen Mod zeigt seine Stufen. ${icon('target')} = als Ziel (diese Stufe oder besser), + = liegt schon auf deinem Item. Prozent = Anteil an allen Präfixen bzw. Suffixen bei diesem Item-Level.`, `Click a mod to see its tiers. ${icon('target')} = target (this tier or better), + = already on your item. Percent = share of all prefixes or suffixes at this item level.`)}</p>
       <div class="cr-modlist">${modSides()}</div>`;
   }
 
   function itemBox() {
-    const [p, s] = sides(C.mods), max = MAX[C.rarity];
+    const [p, s] = sides(C.mods), max = lim(C.mods, C.rarity);
     const got = hits(C.mods);
     return `<section class="cr-card"><h3>${L('Dein Item', 'Your item')}</h3>
       <div class="seg cr-rar">${Object.entries(RAR).map(([k, v]) => `<button class="${C.rarity === k ? 'on' : ''}" data-action="craft-rarity" data-r="${k}">${esc(L(...v))}</button>`).join('')}</div>
@@ -573,8 +663,9 @@
       <div class="cr-slots">${L('Präfixe', 'Prefixes')} ${p}/${max[0]} · ${L('Suffixe', 'Suffixes')} ${s}/${max[1]}
         ${C.hasVaal ? `<label class="cr-corrupt"><input type="checkbox" data-change="craft-corrupt" ${C.corrupt ? 'checked' : ''}> Corrupted</label>` : ''}</div>
       ${C.mods.length ? `<ul class="cr-list">${C.mods.map((i) => { const t = T(i); return `<li class="${got.has(t.key) ? 'good' : t.gen > 2 ? '' : 'bad'}">
-          <span class="cr-side-tag">${sideTag(t)}</span><span>${esc(t.text)} <small>T${t.tier}</small>${i === C.des ? ' <span class="cr-tag des">Desecrated</span>' : ''}${i === C.frac ? ' <span class="cr-tag frac">Fractured</span>' : ''}</span>
+          <span class="cr-side-tag">${sideTag(t)}</span><span>${esc(t.text)} <small>T${t.tier}</small>${i === C.des ? ' <span class="cr-tag des">Desecrated</span>' : ''}${i === C.frac ? ' <span class="cr-tag frac">Fractured</span>' : ''}${i === C.crafted ? ' <span class="cr-tag">Crafted</span>' : ''}</span>
           ${isEx(i) && C.rarity === 'rare' ? `<button class="icon-btn cr-desbtn ${i === C.frac ? 'on' : ''}" data-action="craft-frac" data-i="${i}" title="${L('Fractured: Chaos, Annulment und Essenzen entfernen ihn nicht (nur einer pro Item)', 'Fractured: Chaos, Annulment and essences can’t remove it (one per item)')}">F</button>` : ''}
+          ${C.hasCrafted && C.rarity === 'rare' && [...C.emotions, ...C.essences].some((e) => e.crafted && e.alts.includes(t)) ? `<button class="icon-btn cr-desbtn ${i === C.crafted ? 'on' : ''}" data-action="craft-crafted" data-i="${i}" title="${L('Crafted: kam per Liquid Emotion bzw. Essence of the Breach drauf (nur einer pro Item – der nächste geht erst, wenn er weg ist)', 'Crafted: came from a Liquid Emotion or Essence of the Breach (one per item – the next one only works once it is gone)')}">C</button>` : ''}
           ${boneKind() && isEx(i) && t.pool !== 'desecrated' ? `<button class="icon-btn cr-desbtn ${i === C.des ? 'on' : ''}" data-action="craft-des" data-i="${i}" title="${L('Kam per Desecrate drauf (dann geht kein weiteres Desecrate, Omen of Light entfernt ihn)', 'Came from Desecrate (no further desecration; Omen of Light removes it)')}">D</button>` : ''}
           <button class="icon-btn" data-action="craft-delmod" data-i="${i}" title="${L('Entfernen', 'Remove')}">${icon('x')}</button></li>`; }).join('')}</ul>`
         : `<p class="muted small">${C.rarity === 'normal' ? L('Weißes Item ohne Mods – oder Mods links mit + eintragen bzw. Item-Text einfügen.', 'White item without mods – or add mods on the left with + or paste item text.') : L('Noch keine Mods eingetragen.', 'No mods entered yet.')}</p>`}
@@ -600,13 +691,14 @@
 
   function goalBox() {
     const f = feasibility();
-    if (!f) return `<section class="cr-card"><h3>${L('Ziel', 'Target')}</h3><p class="muted small">${L('Noch kein Ziel. Klappe links einen Mod auf und klicke bei der gewünschten Mindest-Stufe auf ◎.', 'No target yet. Expand a mod on the left and click ◎ at the minimum tier you want.')}</p></section>`;
+    if (!f) return `<section class="cr-card"><h3>${L('Ziel', 'Target')}</h3><p class="muted small">${L(`Noch kein Ziel. Klappe links einen Mod auf und klicke bei der gewünschten Mindest-Stufe auf ${icon('target')}.`, `No target yet. Expand a mod on the left and click ${icon('target')} at the minimum tier you want.`)}</p></section>`;
     return `<section class="cr-card"><h3>${L('Ziel', 'Target')} <button class="btn btn-xs btn-ghost" data-action="craft-cleartargets">${L('leeren', 'clear')}</button></h3>
       <ul class="cr-list">${f.per.map(({ g, p }) => `<li><span class="cr-side-tag">${sideTag(g)}</span><span>${esc(g.label)} <small>T${C.targets[g.key]}+</small></span>
-        ${p == null ? `<span class="cr-p">${g.pool === 'corrupted' ? 'Vaal' : g.pool === 'bloodmark' ? 'Bloodvial' : 'Desecrate'}</span>` : `<span class="cr-p" title="${L('Chance pro zufälligem Mod (Exalted Orb auf leerem Platz derselben Seite)', 'Chance per random mod (Exalted Orb on a free slot of the same side)')}">${pct(p)}</span>`}
+        ${p == null ? `<span class="cr-p">${g.pool === 'corrupted' ? 'Vaal' : g.pool === 'bloodmark' ? 'Bloodvial' : GENESIS[g.pool] ? 'Genesis Tree' : g.tiers[0].emo ? 'Liquid Emotion' : g.tiers[0].essOnly ? L('Essenz', 'Essence') : 'Desecrate'}</span>` : `<span class="cr-p" title="${L('Chance pro zufälligem Mod (Exalted Orb auf leerem Platz derselben Seite)', 'Chance per random mod (Exalted Orb on a free slot of the same side)')}">${pct(p)}</span>`}
         <button class="icon-btn" data-action="craft-target" data-key="${esc(g.key)}" data-tier="0" title="${L('Ziel entfernen', 'Remove target')}">${icon('x')}</button></li>`).join('')}</ul>
       <div class="cr-verdict ${f.ok ? 'ok' : 'no'}">${f.ok ? `${icon('check')} ${L('Möglich', 'Possible')} – ${f.need[0]} ${L('Präfix(e)', 'prefix(es)')}, ${f.need[1]} ${L('Suffix(e)', 'suffix(es)')}` : `${icon('x')} ${L('So nicht möglich', 'Not possible like this')}`}</div>
       ${f.issues.map((i) => `<div class="cr-issue">${esc(i)}</div>`).join('')}
+      ${f.notes.map((i) => `<p class="muted small">${esc(i)}</p>`).join('')}
     </section>`;
   }
 
@@ -643,6 +735,9 @@
      Schritte wie bei craftofexile: Aktion → Bedingung prüfen → bei Erfolg weiter/Ende/Sprung,
      sonst Neustart (neue Basis), wiederholen oder Sprung. Zufall mit denselben Gewichtungen wie der Rechner. */
   const LV = { t: [0, 44, 70], r: [0, 35, 50] };
+  /** Genesis Tree: Kürzel, freigeschaltete Pools, Name */
+  const GEN_WAYS = [['m', ['breach_minion'], 'Minion'], ['c', ['breach_caster'], 'Caster'], ['b', ['breach_minion', 'breach_caster'], 'Minion + Caster']];
+  const genName = (label, sure) => `${wombgift()} (${sure ? L(`${sure}× ${label} garantiert`, `${sure}× ${label} guaranteed`) : L(`${label}-Mods möglich`, `${label} mods possible`)})`;
   const PRE = ['', 'Greater ', 'Perfect '];
   /** Alle Aktionen des Simulators: id → {name, cost, run(state)} (run gibt null zurück, wenn nicht anwendbar) */
   function simActs() {
@@ -660,7 +755,7 @@
     const roll = (list, w) => { let x = Math.random() * w; for (const e of list) if ((x -= e.w) <= 0) return e; return list[list.length - 1]; };
     // opt.homog: nur Gruppen mit einem Tag der vorhandenen Mods; opt.cat: Katalysator-Gruppen × CAT_MULT
     const pick = (mods, rarity, minLvl = 0, side = 0, opt = {}) => {
-      const used = sides(mods), max = MAX[rarity], fams = new Set(mods.flatMap((i) => T(i).fam)), tags = opt.homog && modTags(mods);
+      const used = sides(mods), max = lim(mods, rarity), fams = new Set(mods.flatMap((i) => T(i).fam)), tags = opt.homog && modTags(mods);
       const list = elig(minLvl, side).filter((e) => used[e.g.gen - 1] < max[e.g.gen - 1] && !e.g.fam.some((f) => fams.has(f)) && (!tags || e.g.tags.some((x) => tags.has(x))));
       if (!list.length) return null;
       let e;
@@ -688,6 +783,7 @@
       const o = run(s);
       if (o && o.d === undefined && s.d != null && o.mods.includes(s.d)) o.d = s.d;
       if (o && o.f === undefined && s.f != null && o.mods.includes(s.f)) o.f = s.f;
+      if (o && o.k === undefined && s.k != null && o.mods.includes(s.k)) o.k = s.k;   // Crafted-Mod
       if (o && o.q === undefined) o.q = s.q;
       return o;
     } });
@@ -711,7 +807,7 @@
     for (const k of [0, 1, 2]) {
       const ex = `${PRE[k]}Exalted Orb`, ch = `${PRE[k]}Chaos Orb`, lv = LV.r[k];
       const exalt = (side, two, opt) => (s) => {
-        if (s.r !== 'rare' || s.mods.length >= 2 * C.cap - (two ? 1 : 0) || (opt?.cat && !s.q)) return null;
+        if (s.r !== 'rare' || s.mods.length >= room(s.mods) - (two ? 1 : 0) || (opt?.cat && !s.q)) return null;
         let m = add(s.mods, 'rare', lv, side, opt);
         if (opt?.cat) return m && { r: 'rare', mods: m, q: false };   // Qualität verbraucht
         if (m && two) m = add(m, 'rare', lv, side) || m;
@@ -752,14 +848,43 @@
     C.essences.forEach((e, n) => {
       const t = e.tier;
       if (t.lvl > C.ilvl) return;
-      const fits = (m) => !clash(m, t) && sides(m)[t.gen - 1] < C.cap;
-      const perfect = (side) => (s) => { if (s.r !== 'rare' || !s.mods.length) return null; const m = remove(s.mods, side, false, s.f); return m && fits(m) ? { r: 'rare', mods: [...m, t.i] } : null; };
+      const fits = (m) => !clash(m, t) && sides(m)[t.gen - 1] < lim(m)[t.gen - 1];
+      const perfect = (side) => (s) => {
+        if (s.r !== 'rare' || !s.mods.length || (e.crafted && s.k != null) || (e.frac && s.f != null)) return null;
+        const m = remove(s.mods, side, false, s.f);
+        return m && fits(m) ? { r: 'rare', mods: [...m, t.i], ...(e.crafted ? { k: t.i } : {}), ...(e.frac ? { f: t.i } : {}) } : null;
+      };
       def(`ess${n}`, e.name, [e.name], e.perfect ? perfect(0) : (s) => (s.r === 'magic' && fits(s.mods) ? { r: 'rare', mods: [...s.mods, t.i] } : null));
       if (e.perfect) {   // Crystallisation-Omen: entfernt nur Präfix bzw. Suffix
         def(`ess${n}s`, `${e.name} + Omen of Sinistral Crystallisation`, [e.name, 'Omen of Sinistral Crystallisation'], perfect(1), L('entfernt einen Präfix', 'removes a prefix'));
         def(`ess${n}d`, `${e.name} + Omen of Dextral Crystallisation`, [e.name, 'Omen of Dextral Crystallisation'], perfect(2), L('entfernt einen Suffix', 'removes a suffix'));
       }
     });
+    // Liquid Emotions (Juwelen)
+    C.emotions.forEach((e, n) => def(`emo${n}`, e.name, [e.name], (s) => {
+      if (s.r !== 'rare') return null;
+      const outs = emotionOuts(e, s);
+      if (!outs.length) return null;
+      const o = roll(outs, outs.reduce((x, v) => x + v.w, 0));
+      return { r: 'rare', mods: o.mods, k: o.t.i, ...(e.frac ? { f: o.t.i } : {}) };
+    }, emoNote(e)));
+    // Genesis Tree: ein Wombgift wird zum fertigen seltenen Item – mit freigeschaltetem Minion-/Caster-Pool, auf Wunsch mit 1–2 garantierten Mods daraus
+    if (C.hasGenesis) for (const [way, pools, label] of GEN_WAYS) {
+      const mk = (can) => C.groups.map((g) => { const tiers = g.tiers.filter((t) => t.w && t.lvl <= C.ilvl && can(t)); return { g, tiers, w: tiers.reduce((a, t) => a + t.w, 0) }; }).filter((x) => x.w);
+      const own = mk((t) => pools.includes(t.pool)), all = mk((t) => live(t) || pools.includes(t.pool));
+      if (own.length) for (const sure of way === 'b' ? [0] : [0, 1, 2]) def(`gen${way}${sure}`, genName(label, sure), [wombgift()], (s) => {
+        if (s.r !== 'normal') return null;
+        let mods = [];
+        for (let i = 0; i < GEN_MODS; i++) {
+          const used = sides(mods), max = lim(mods), fams = new Set(mods.flatMap((x) => T(x).fam));
+          const cand = (i < sure ? own : all).filter((x) => used[x.g.gen - 1] < max[x.g.gen - 1] && !x.g.fam.some((f) => fams.has(f)));
+          if (!cand.length) break;
+          const x = roll(cand, cand.reduce((a, c) => a + c.w, 0));
+          mods = [...mods, roll(x.tiers, x.w).i];
+        }
+        return { r: 'rare', mods };
+      }, L(`seltenes Item mit ${GEN_MODS} Mods (Annahme, simuliert)`, `rare item with ${GEN_MODS} mods (assumption, simulated)`));
+    }
     // Desecrate: Knochen fügt einen verdeckten Mod hinzu (Platz voll → zufälliger Mod fliegt raus), Aufdecken zeigt 3 Optionen,
     // davon mindestens eine exklusive (ab Item-Level 65). Gewählt wird ein fehlender Ziel-Mod, sonst irgendeine Option.
     const kind = boneKind();
@@ -801,16 +926,16 @@
       const putrefy = (ml, maxIl, other) => (s) => {
         if (s.r !== 'rare' || (maxIl && C.ilvl > maxIl)) return null;
         let mods = s.f != null ? [s.f] : [];
-        const [p0, s0] = sides(mods), slots = [...Array(C.cap - p0).fill(1), ...Array(C.cap - s0).fill(2)].sort(() => Math.random() - 0.5);
+        const [p0, s0] = sides(mods), mx2 = lim(mods), slots = [...Array(Math.max(0, mx2[0] - p0)).fill(1), ...Array(Math.max(0, mx2[1] - s0)).fill(2)].sort(() => Math.random() - 0.5);
         for (const side of slots) { const i = reveal(mods, side, ml, '', false, other); if (i != null) mods = [...mods, i]; }
         return { r: 'rare', mods, c: true, d: undefined, f: s.f };
       };
       const desecrate = (ml, maxIl, side0, lord, echoes, other) => (s) => {
         if (s.r !== 'rare' || s.d != null || (maxIl && C.ilvl > maxIl)) return null;
         let mods = s.mods, side = side0;
-        const [p, x] = sides(mods), full = (g) => (g === 1 ? p : x) >= C.cap;
+        const [p, x] = sides(mods), mxs = lim(mods), full = (g) => (g === 1 ? p : x) >= mxs[g - 1];
         if (side && full(side)) mods = remove(mods, side, false, s.f);
-        else if (!side && mods.length >= 2 * C.cap) { const before = mods; mods = remove(mods, 0, false, s.f); side = mods && T(before.find((i) => !mods.includes(i))).gen; }
+        else if (!side && mods.length >= mxs[0] + mxs[1]) { const before = mods; mods = remove(mods, 0, false, s.f); side = mods && T(before.find((i) => !mods.includes(i))).gen; }
         else if (!side) side = !full(1) && !full(2) ? (Math.random() < 0.5 ? 1 : 2) : full(1) ? 2 : 1;
         if (!mods) return null;
         const i = reveal(mods, side, ml, lord, echoes, other);
@@ -902,7 +1027,7 @@
     bad: [['höchstens n unerwünschte Mods', 'at most n unwanted mods'], 'n'],
   };
   function check(c, s) {
-    const got = hits(s.mods), [p, x] = sides(s.mods), max = MAX[s.r];
+    const got = hits(s.mods), [p, x] = sides(s.mods), max = lim(s.mods, s.r);
     switch (c.type) {
       case 'count': return got.size >= (c.n || 1);
       case 'all': return got.size >= Object.keys(C.targets).length;
@@ -925,7 +1050,12 @@
       st('tra2', 'count', 'next', 'restart'); st('aug2', 'none', 'next', 'next'); st('reg2', 'none', 'next', 'next');
       st('exa2', 'none', 'next', 'next'); st('exa2', 'none', 'next', 'next'); st('exa2', 'count', 'end', 'restart', { n });
     }
-    if (kind === 'ess') {
+    if (kind === 'ess' && C.emotions.length) {   // Juwel: erst die anderen Ziele, dann die Emotion (ersetzt einen Mod)
+      const e = C.emotions.findIndex((x) => x.alts.some((t) => C.targets[t.key]));
+      st('alc', 'none', 'next', 'next');
+      if (n > 1) st('cha0', 'count', 'next', 'loop', { n: n - 1 });
+      st(`emo${Math.max(0, e)}`, 'all', 'end', 'restart');
+    } else if (kind === 'ess') {
       const e = C.essences.findIndex((x) => !x.perfect && C.targets[x.tier.key] && x.tier.lvl <= C.ilvl);
       st('tra2', 'none', 'next', 'next'); st(e >= 0 ? `ess${e}` : 'reg2', 'none', 'next', 'next');
       st('exa2', 'none', 'next', 'next'); st('exa2', 'none', 'next', 'next'); st('exa2', 'count', 'end', 'restart', { n });
@@ -942,18 +1072,18 @@
     const start = C.sim.from === 'item' ? calcState() : { r: 'normal', mods: [], q: !!C.catal };
     const R = { done: 0, bases: 1, actions: 0, aborted: 0, use: {}, step: steps.map(() => ({ run: 0, ok: 0, skip: 0 })),
       costs: [], items: [], dist: {}, t0: performance.now(), running: true, want };
-    let cur = { ...start, mods: [...start.mods] }, at = 0, sinceBase = 0, spent = 0, basesNow = 1;
+    let cur = { ...start, mods: [...start.mods] }, at = 0, sinceBase = 0, spent = 0, basesNow = 1, tries = 0;
     const price = (a) => { const p = priceOf(a.cost); return p == null ? 0 : p; };
     const LIMIT = 2e6, PER_BASE = 10000;
     const restart = () => { cur = { ...start, mods: [...start.mods] }; at = 0; sinceBase = 0; R.bases++; basesNow++; };
     C.simRes = R;
     const chunk = () => {
-      if (!R.running) return;
+      if (!R.running || C.simRes !== R || !C.data) return;   // gestoppt, verworfen oder andere Item-Klasse gewählt
       const until = performance.now() + 25;
-      while (performance.now() < until && R.done < want && R.actions < LIMIT) {
+      while (performance.now() < until && R.done < want && R.actions < LIMIT && tries < 5 * LIMIT) {
         for (let n = 0; n < 200 && R.done < want; n++) {
           const step = steps[at], a = actById(step.act), stat = R.step[at];
-          stat.run++;
+          stat.run++; tries++;
           const next = a.run(cur);
           sinceBase++;
           if (next) { R.actions++; R.use[a.id] = (R.use[a.id] || 0) + 1; spent += price(a); cur = next; } else stat.skip++;
@@ -976,7 +1106,7 @@
         }
       }
       R.ms = performance.now() - R.t0;
-      if (R.done >= want || R.actions >= LIMIT) R.running = false;
+      if (R.done >= want || R.actions >= LIMIT || tries >= 5 * LIMIT) R.running = false;   // tries: Ablauf, bei dem keine Aktion passt, liefe sonst ewig
       if (view.type === 'craft' && C.mode === 'sim' && el) {
         const box = $('#cr-simres', el);
         if (box && R.running) box.innerHTML = simResults(); else render();
@@ -990,9 +1120,9 @@
   const actOptions = (sel) => {
     const list = simActs(), groups = [
       [L('Normal → Magisch', 'Normal → Magic'), /^(tra)/], [L('Magisch', 'Magic'), /^(aug)/], [L('Magisch → Selten', 'Magic → Rare'), /^(reg|alc)/],
-      [L('Selten: hinzufügen', 'Rare: add'), /^exa/], [L('Selten: umwürfeln / entfernen', 'Rare: reroll / remove'), /^(cha|ann)/], [L('Selten: Mod festmachen', 'Rare: lock a mod'), /^frac/], [L('Essenzen', 'Essences'), /^ess/],
+      [L('Selten: hinzufügen', 'Rare: add'), /^exa/], [L('Selten: umwürfeln / entfernen', 'Rare: reroll / remove'), /^(cha|ann)/], [L('Selten: Mod festmachen', 'Rare: lock a mod'), /^frac/], [L('Essenzen', 'Essences'), /^ess/], ['Liquid Emotions', /^emo/], [L('Genesis Tree (Normal → Selten)', 'Genesis Tree (Normal → Rare)'), /^gen/],
       [L('Desecrate (Knochen, dann aufdecken)', 'Desecrate (bones, then reveal)'), /^des/], [L('Bloodmark (Bloodvial)', 'Bloodmark (bloodvial)'), /^blood/], [L('Corrupt (zuletzt!)', 'Corrupt (last!)'), /^(vaal|sac)/]];
-    return groups.map(([label, re]) => `<optgroup label="${esc(label)}">${list.filter((a) => re.test(a.id)).map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</optgroup>`).join('');
+    return groups.filter(([, re]) => list.some((a) => re.test(a.id))).map(([label, re]) => `<optgroup label="${esc(label)}">${list.filter((a) => re.test(a.id)).map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</optgroup>`).join('');
   };
   function routeSelect(i, which, val) {
     const opts = which === 'ok'
@@ -1010,9 +1140,9 @@
       return `<div class="cr-sstep"><div class="cr-sstep-head"><span class="cr-snum">${i + 1}</span>
           <select class="select select-sm" data-change="craft-sim" data-i="${i}" data-f="act">${actOptions(s.act)}</select>
           <span class="spacer"></span>
-          <button class="icon-btn" data-action="craft-sstep" data-op="up" data-i="${i}" title="${L('Nach oben', 'Move up')}">↑</button>
-          <button class="icon-btn" data-action="craft-sstep" data-op="copy" data-i="${i}" title="${L('Kopieren', 'Copy')}">⧉</button>
-          <button class="icon-btn" data-action="craft-sstep" data-op="del" data-i="${i}" title="${L('Löschen', 'Delete')}">✕</button></div>
+          <button class="icon-btn" data-action="craft-sstep" data-op="up" data-i="${i}" title="${L('Nach oben', 'Move up')}">${icon('up')}</button>
+          <button class="icon-btn" data-action="craft-sstep" data-op="copy" data-i="${i}" title="${L('Kopieren', 'Copy')}">${icon('copy')}</button>
+          <button class="icon-btn" data-action="craft-sstep" data-op="del" data-i="${i}" title="${L('Löschen', 'Delete')}">${icon('x')}</button></div>
         <div class="cr-sstep-body"><label>${L('Danach prüfen', 'Then check')}
           <select class="select select-sm" data-change="craft-sim" data-i="${i}" data-f="type">${Object.entries(CONDS).map(([k, [t]]) => `<option value="${k}" ${c.type === k ? 'selected' : ''}>${esc(L(...t))}</option>`).join('')}</select>
           ${arg === 'n' ? `<input type="number" min="0" max="6" value="${c.n ?? 1}" class="cr-sn" data-change="craft-sim" data-i="${i}" data-f="n">` : ''}
@@ -1021,7 +1151,7 @@
           ${c.type !== 'none' ? `<label class="no">${L('nicht erfüllt', 'not met')} → ${routeSelect(i, 'fail', s.fail)}</label>` : ''}</div>
         ${st ? `<div class="cr-sstat">${L('ausgeführt', 'ran')} ${st.run.toLocaleString(LOCALE())}× · ${c.type === 'none' ? '' : `${L('erfüllt', 'met')} ${pct(st.ok / Math.max(1, st.run))}`}${st.skip ? ` · <span class="warn">${L('nicht anwendbar', 'not applicable')} ${st.skip.toLocaleString(LOCALE())}×</span>` : ''}</div>` : ''}
       </div>`;
-    }).join(`<div class="cr-sarrow">↓</div>`);
+    }).join(`<div class="cr-sarrow">${icon('caretDown')}</div>`);
     return `<div class="cr-grid cr-simgrid"><div>
         <section class="cr-card"><div class="cr-flowbar">${icon('hammer')}<b>${esc(flowById(C.flowId)?.name || L('Ungespeicherter Ablauf', 'Unsaved flow'))}</b><span class="spacer"></span>
           <button class="btn btn-sm" data-action="craft-fsave">${L('Speichern', 'Save')}</button>
@@ -1030,9 +1160,9 @@
           <button class="icon-btn" data-action="craft-fimport" title="${L('Code einfügen', 'Paste code')}">${icon('download')}</button></div>
           <h3>${L('Ablauf', 'Simulator flow')}<span>
           <button class="btn btn-xs" data-action="craft-stpl" data-k="exalt">${L('Vorlage: Exalt', 'Template: exalt')}</button>
-          <button class="btn btn-xs" data-action="craft-stpl" data-k="ess">${L('Vorlage: Essenz', 'Template: essence')}</button>
+          <button class="btn btn-xs" data-action="craft-stpl" data-k="ess">${C.emotions.length ? L('Vorlage: Emotion', 'Template: emotion') : L('Vorlage: Essenz', 'Template: essence')}</button>
           <button class="btn btn-xs" data-action="craft-stpl" data-k="chaos">${L('Vorlage: Chaos', 'Template: chaos')}</button></span></h3>
-          ${targets.length ? '' : `<p class="cr-issue">${L('Noch keine Ziel-Mods: im Rechner Mods mit ◎ als Ziel markieren – die Bedingungen prüfen darauf.', 'No target mods yet: mark mods with ◎ in the calculator – the conditions check for them.')}</p>`}
+          ${targets.length ? '' : `<p class="cr-issue">${L(`Noch keine Ziel-Mods: im Rechner Mods mit ${icon('target')} als Ziel markieren – die Bedingungen prüfen darauf.`, `No target mods yet: mark mods with ${icon('target')} in the calculator – the conditions check for them.`)}</p>`}
           <div class="cr-sflow">${steps || `<p class="muted small">${L('Noch keine Schritte. Füge einen hinzu oder nimm eine Vorlage.', 'No steps yet. Add one or use a template.')}</p>`}</div>
           <button class="btn btn-sm" data-action="craft-sstep" data-op="add">${icon('plus')}${L('Schritt hinzufügen', 'Add a step')}</button>
           <p class="muted small">${L('Passt eine Aktion nicht (z. B. Regal auf normalem Item, Exalted bei 6 Mods), kostet sie nichts: ohne Bedingung wird der Schritt übersprungen, sonst gilt er als „nicht erfüllt“. Nach dem letzten Schritt ist das Item fertig. Mehr als 10.000 Schritte an einer Basis → Neustart.', 'If an action doesn’t fit (e.g. Regal on a normal item, Exalted at 6 mods) it costs nothing: without a condition the step is skipped, otherwise it counts as “not met”. After the last step the item is done. More than 10,000 steps on one base → restart.')}</p>
@@ -1103,13 +1233,13 @@
     const CAP = C.cap, tab = {};
     // Gewichte je Mindest-Stufe: Ziel-Gruppen einzeln (ent), Rest als „unerwünscht“ je Seite (bad).
     // keep(g) = nur diese Gruppen (Homogenising), mult(g) = Faktor (Katalysator). lv = Ø-Mod-Level (für Whittling).
-    function buildTab(ml, keep = null, mult = null) {
+    function buildTab(ml, keep = null, mult = null, can = live) {
       const ent = [], bad = [0, 0, 0], lvB = [0, 0, 0];
       for (const g of C.groups) {
         if (keep && !keep(g)) continue;
         const m = mult ? mult(g) : 1;
         let all = 0, acc = 0, lvA = 0, lvW = 0;
-        for (const t of g.tiers) if (t.w && live(t) && t.lvl <= C.ilvl && t.lvl >= ml) {
+        for (const t of g.tiers) if (t.w && can(t) && t.lvl <= C.ilvl && t.lvl >= ml) {
           const w = t.w * m;
           all += w;
           if (C.targets[g.key] && t.tier <= C.targets[g.key]) { acc += w; lvA += w * t.lvl; } else lvW += w * t.lvl;
@@ -1126,18 +1256,20 @@
     //          d: '' | 't' einer der fertigen Ziel-Mods kam per Desecrate | 'b<seite>' ein unerwünschter Mod dieser Seite ist der Desecrated-Mod,
     //          c: 1 = corrupted (dann nur noch „fertig“ G oder „verloren“ X)}
     // f: '' | 't' ein fertiger Ziel-Mod ist fractured | 'b<seite>' ein unerwünschter ist fractured; q: Katalysator-Qualität noch drauf
-    const key = (s) => (s.c ? (s.st.every((v) => v === 1) ? 'G' : 'X') : s.r + '|' + s.st.join('') + '|' + s.b[1] + s.b[2] + '|' + s.d + '|' + (s.f || '') + (s.q ? 'q' : ''));
+    // k: '' | 'j<n>' Ziel n ist der Crafted-Mod | 'b<seite>' ein unerwünschter (andere Fassung einer Emotion); f kann auch 'j<n>' sein (Contempt)
+    const key = (s) => (s.c ? (s.st.every((v) => v === 1) ? 'G' : 'X') : s.r + '|' + s.st.join('') + '|' + s.b[1] + s.b[2] + '|' + s.d + '|' + (s.f || '') + (s.q ? 'q' : '') + (s.k ? 'k' + s.k : ''));
     const occ = (s, gen) => s.b[gen] + s.st.reduce((n, v, j) => n + (v && G[j].gen === gen ? 1 : 0), 0);
     const total = (s) => occ(s, 1) + occ(s, 2);
-    const withSt = (s, j, v, r) => { const st = [...s.st]; st[j] = v; return { r, st, b: s.b, d: s.d, f: s.f, q: s.q }; };
-    const withBad = (s, gen, d, r) => { const b = [...s.b]; b[gen] += d; return { r, st: s.st, b, d: s.d, f: s.f, q: s.q }; };
+    const withSt = (s, j, v, r) => { const st = [...s.st]; st[j] = v; return { r, st, b: s.b, d: s.d, f: s.f, q: s.q, k: s.k === 'j' + j ? '' : s.k }; };
+    const withBad = (s, gen, d, r) => { const b = [...s.b]; b[gen] += d; return { r, st: s.st, b, d: s.d, f: s.f, q: s.q, k: s.k }; };
+    const capOf = (s, gen) => CAP + (C.hasExtra && G.some((g, j) => s.st[j] === 1 && g.tiers[0].extra === gen) ? 1 : 0), capAll = (s) => capOf(s, 1) + capOf(s, 2);
     const Gx = G.map((g, j) => j).filter((j) => G[j].gen <= 2), JE = G.map((g, j) => j).filter((j) => G[j].gen > 2);
     const GOAL = { r: 2, st: G.map(() => 1), b: [0, 0, 0], d: '', c: 1 }, DEAD = { r: 2, st: G.map(() => 0), b: [0, 0, 0], d: '', c: 1 };
     const merge = (dist) => { const m = new Map(); for (const o of dist) { const k = key(o.s); const x = m.get(k); if (x) x.p += o.p; else m.set(k, { s: o.s, p: o.p }); } return [...m.values()]; };
     function add(dist, r2, ml, side, strict, tb = null) {
       const out = [], { ent, bad } = tb || tab[ml];
       for (const { s, p } of dist) {
-        const room = (gen) => occ(s, gen) < [0, 1, CAP][r2];
+        const room = (gen) => occ(s, gen) < (r2 === 2 ? capOf(s, gen) : r2);
         const items = [];
         let tot = 0;
         for (const e of ent) {
@@ -1162,13 +1294,13 @@
       s.st.forEach((v, j) => {
         if (!v || G[j].gen > 2 || (side && G[j].gen !== side)) return;
         const s2 = withSt(s, j, 0, s.r);
-        if (v === 1 && s.f === 't' && h1 === 1) return;
+        if ((v === 1 && s.f === 't' && h1 === 1) || s.f === 'j' + j) return;
         if (s.d === 't' && v === 1) {
           items.push({ s: { ...s2, d: '' }, g: G[j].gen, w: fw / h1 });
           if (h1 > 1) items.push({ s: s2, g: G[j].gen, w: fw * (1 - 1 / h1) });
         } else items.push({ s: s2, g: G[j].gen, w: v === 1 ? fw : 1 });
       });
-      for (const gen of [1, 2]) if (!side || side === gen) for (let k = 0; k < s.b[gen] - (s.f === 'b' + gen ? 1 : 0); k++) items.push({ s: { ...withBad(s, gen, -1, s.r), d: !k && s.d === 'b' + gen ? '' : s.d }, g: gen, w: 1 });
+      for (const gen of [1, 2]) if (!side || side === gen) for (let k = 0; k < s.b[gen] - (s.f === 'b' + gen ? 1 : 0); k++) items.push({ s: { ...withBad(s, gen, -1, s.r), d: !k && s.d === 'b' + gen ? '' : s.d, k: s.k === 'b' + gen && k === (s.d === 'b' + gen ? 1 : 0) ? '' : s.k }, g: gen, w: 1 });
       const n = items.reduce((x, it) => x + it.w, 0);
       return items.map((x) => ({ s: x.s, g: x.g, p: x.w / n }));
     }
@@ -1215,10 +1347,10 @@
       return { hitsJ, miss: before };
     }
     function desecrate(s, ml, side, lord, echoes, other) {
-      const full = (g) => occ(s, g) >= CAP;
+      const full = (g) => occ(s, g) >= capOf(s, g);
       let starts;
       if (side) starts = full(side) ? removals(s, side) : [{ s, g: side, p: 1 }];
-      else if (total(s) >= 2 * CAP) starts = removals(s, 0);
+      else if (total(s) >= capAll(s)) starts = removals(s, 0);
       else if (!full(1) && !full(2)) starts = [{ s, g: 1, p: 0.5 }, { s, g: 2, p: 0.5 }];
       else starts = [{ s, g: full(1) ? 2 : 1, p: 1 }];
       if (!starts.length) return null;
@@ -1245,6 +1377,34 @@
       return [{ s: GOAL, p }, { s: DEAD, p: 1 - p }].filter((o) => o.p > 1e-12);
     }
     const ess = C.essences.map((e, n) => ({ e, n, j: G.indexOf(e.tier.group) })).filter((x) => x.j >= 0 && x.e.tier.lvl <= C.ilvl);
+    const emos = C.emotions.map((e, n) => ({ e, id: `emo${n}`, alts: e.alts.filter((t) => t.lvl <= C.ilvl) })).filter((x) => x.alts.some((t) => C.targets[t.key] && t.tier <= C.targets[t.key]));
+    /** Crafted-Mod (Emotion, Essence of the Breach): ein zufälliger Mod, der Platz macht, wird ersetzt. Falsche Fassung von Contempt = fractured → verloren */
+    function crafted(s, e, alts, side) {
+      if (s.k || (e.frac && s.f)) return null;
+      const out = [];
+      for (const o of removals(s, side)) {
+        const opts = [];
+        for (const t of alts) {
+          if (occ(o.s, t.gen) >= capOf(o.s, t.gen)) continue;
+          const j = G.indexOf(t.group), b = j < 0 ? G.findIndex((x) => x.gen <= 2 && x.fam.some((f) => t.fam.includes(f))) : -1;
+          if (j >= 0) { if (!o.s.st[j]) opts.push({ ...withSt(o.s, j, t.tier <= C.targets[G[j].key] ? 1 : 2, 2), k: 'j' + j, f: e.frac ? 'j' + j : o.s.f }); continue; }
+          if (b >= 0 && o.s.st[b]) continue;   // gleiche Mod-Familie schon drauf
+          if (b >= 0 && e.frac) opts.push(DEAD);
+          else if (b >= 0 && G[b].gen === t.gen) opts.push({ ...withSt(o.s, b, 2, 2), k: 'j' + b });
+          else opts.push({ ...withBad(o.s, t.gen, 1, 2), k: 'b' + t.gen });
+        }
+        for (const x of opts) out.push({ s: x, p: o.p / opts.length });
+      }
+      const sum = out.reduce((x, o) => x + o.p, 0);
+      return sum ? merge(out.map((o) => ({ s: o.s, p: o.p / sum }))) : null;
+    }
+    // Genesis Tree: Geburt = wie Orb of Alchemy, aber mit freigeschaltetem Pool und auf Wunsch garantierten Mods daraus
+    const births = [];
+    if (C.hasGenesis) for (const [way, pools] of GEN_WAYS) {
+      if (!G.some((x) => pools.includes(x.pool))) continue;
+      const all = buildTab(0, null, null, (t) => live(t) || pools.includes(t.pool)), own = buildTab(0, null, null, (t) => pools.includes(t.pool));
+      for (const sure of way === 'b' ? [0] : [0, 1, 2]) if (actById(`gen${way}${sure}`)) births.push([`gen${way}${sure}`, all, own, sure]);
+    }
     // Homogenising: nur Gruppen mit einem Tag der vorhandenen Ziel-Mods (nur ohne unerwünschte Mods – deren Tags kennt der Planer nicht)
     const homogTabs = new Map();
     const homogTab = (s) => {
@@ -1261,12 +1421,12 @@
       let best = null;
       const h1 = s.st.filter((v, j) => v === 1 && G[j].gen <= 2).length;
       s.st.forEach((v, j) => {
-        if (!v || G[j].gen > 2 || (v === 1 && s.f === 't' && h1 === 1)) return;
+        if (!v || G[j].gen > 2 || (v === 1 && s.f === 't' && h1 === 1) || s.f === 'j' + j) return;
         const lv = v === 1 ? LVA[j] : LVW[j];
         if (!best || lv < best.lv) best = { lv, s: { ...withSt(s, j, 0, s.r), d: v === 1 && s.d === 't' && h1 === 1 ? '' : s.d } };
       });
       for (const gen of [1, 2]) if (s.b[gen] - (s.f === 'b' + gen ? 1 : 0) > 0 && (!best || tab[0].lvB[gen] <= best.lv))
-        best = { lv: tab[0].lvB[gen], s: { ...withBad(s, gen, -1, s.r), d: s.d === 'b' + gen && s.b[gen] === 1 ? '' : s.d } };
+        best = { lv: tab[0].lvB[gen], s: { ...withBad(s, gen, -1, s.r), d: s.d === 'b' + gen && s.b[gen] === 1 ? '' : s.d, k: s.k === 'b' + gen && s.b[gen] === 1 ? '' : s.k } };
       return best && [{ s: best.s, p: 1 }];
     }
     // Putrefaction: Erfolgschance einmal per Simulation (alle Mods neu → nur vom leeren Item aus sinnvoll)
@@ -1319,6 +1479,7 @@
         const alch = (orders) => merge(orders.flatMap((o) => { let d = [{ s: { ...s, r: 2 }, p: 1 / orders.length }]; for (const side of o) d = add(d, 2, 0, side, false); return d; }));
         push('alc', alch([[0, 0, 0, 0]]));
         push('alcs', alch([[2, 1, 1, 1], [1, 2, 1, 1], [1, 1, 2, 1], [1, 1, 1, 2]]));
+        for (const [id, all, own, sure] of births) { let d = [{ s: { ...s, r: 2 }, p: 1 }]; for (let i = 0; i < GEN_MODS; i++) d = add(d, 2, 0, 0, false, i < sure ? own : all); push(id, d); }
         push('alcd', alch([[1, 2, 2, 2], [2, 1, 2, 2], [2, 2, 1, 2], [2, 2, 2, 1]]));
       }
       if (s.r === 1) {
@@ -1326,29 +1487,31 @@
         for (const k of [0, 1, 2]) push(`reg${k}`, add(one, 2, LV.r[k], 0, true));
         push('reg0s', add(one, 2, 0, 1, true)); push('reg0d', add(one, 2, 0, 2, true));
         if (n && !s.b[1] && !s.b[2]) { const tb = homogTab(s); if (tb) push('reg0h', add(one, 2, 0, 0, true, tb)); }
-        for (const x of ess) if (!x.e.perfect && !s.st[x.j] && occ(s, G[x.j].gen) < CAP)
+        for (const x of ess) if (!x.e.perfect && !s.st[x.j] && occ(s, G[x.j].gen) < capOf(s, G[x.j].gen))
           push(`ess${x.n}`, [{ s: withSt(s, x.j, x.e.tier.tier <= C.targets[G[x.j].key] ? 1 : 2, 2), p: 1 }]);
         if (n) push('ann', remove(one, 0));
       }
       if (s.r === 2) {
         for (const k of [0, 1, 2]) {
-          if (n < 2 * CAP) { push(`exa${k}`, add(one, 2, LV.r[k], 0, true)); push(`exa${k}s`, add(one, 2, LV.r[k], 1, true)); push(`exa${k}d`, add(one, 2, LV.r[k], 2, true)); }
-          if (n < 2 * CAP - 1) { const d = add(one, 2, LV.r[k], 0, true); push(`exa${k}g`, d && add(d, 2, LV.r[k], 0, false)); }
+          if (n < capAll(s)) { push(`exa${k}`, add(one, 2, LV.r[k], 0, true)); push(`exa${k}s`, add(one, 2, LV.r[k], 1, true)); push(`exa${k}d`, add(one, 2, LV.r[k], 2, true)); }
+          if (n < capAll(s) - 1) { const d = add(one, 2, LV.r[k], 0, true); push(`exa${k}g`, d && add(d, 2, LV.r[k], 0, false)); }
           if (n) for (const [suf, side] of [['', 0], ['s', 1], ['d', 2]]) { const d = remove(one, side); push(`cha${k}${suf}`, d && add(d, 2, LV.r[k], 0, false)); }
           if (n) { const d = whittle(s); push(`cha${k}w`, d && add(d, 2, LV.r[k], 0, false)); }
         }
-        if (n && n < 2 * CAP && !s.b[1] && !s.b[2]) { const tb = homogTab(s); if (tb) push('exa0h', add(one, 2, 0, 0, true, tb)); }
-        if (n < 2 * CAP && s.q && catTab) { const d = add(one, 2, 0, 0, true, catTab); push('exa0c', d && merge(d.map((o) => ({ s: { ...o.s, q: 0 }, p: o.p })))); }
+        if (n && n < capAll(s) && !s.b[1] && !s.b[2]) { const tb = homogTab(s); if (tb) push('exa0h', add(one, 2, 0, 0, true, tb)); }
+        if (n < capAll(s) && s.q && catTab) { const d = add(one, 2, 0, 0, true, catTab); push('exa0c', d && merge(d.map((o) => ({ s: { ...o.s, q: 0 }, p: o.p })))); }
         if (n) { push('ann', remove(one, 0)); push('anns', remove(one, 1)); push('annd', remove(one, 2)); }
         if (n >= 2) { const d = remove(one, 0); push('ann2', d && remove(d, 0)); }
         for (const x of ess) if (x.e.perfect && n) for (const [suf, side] of [['', 0], ['s', 1], ['d', 2]]) {   // s/d = Crystallisation-Omen
+          if (x.e.crafted) { push(`ess${x.n}${suf}`, crafted(s, x.e, x.e.alts, side)); continue; }
           const d = remove(one, side);
-          push(`ess${x.n}${suf}`, d && merge(d.map((o) => (!o.s.st[x.j] && occ(o.s, G[x.j].gen) < CAP ? { s: withSt(o.s, x.j, x.e.tier.tier <= C.targets[G[x.j].key] ? 1 : 2, 2), p: o.p } : o))));
+          push(`ess${x.n}${suf}`, d && merge(d.map((o) => (!o.s.st[x.j] && occ(o.s, G[x.j].gen) < capOf(o.s, G[x.j].gen) ? { s: withSt(o.s, x.j, x.e.tier.tier <= C.targets[G[x.j].key] ? 1 : 2, 2), p: o.p } : o))));
         }
+        if (n) for (const x of emos) push(x.id, crafted(s, x.e, x.alts, 0));
       }
       return A;
     }
-    return { G, key, occ, actionsOf, start: { r: 0, st: G.map(() => 0), b: [0, 0, 0], d: '', f: '', q: C.catal ? 1 : 0 } };
+    return { G, key, occ, actionsOf, start: { r: 0, st: G.map(() => 0), b: [0, 0, 0], d: '', f: '', q: C.catal ? 1 : 0, k: '' }, special: G.some((g, j) => g.gen > 2 || !tab[0].ent.some((e) => e.tj === j && e.acc)) };
   }
 
   /** Aufbau + Wertiteration in Häppchen; Ergebnis in C.plan */
@@ -1443,7 +1606,17 @@
         rows = new Int32Array(S.length).fill(-1); R = [];
         S.forEach((x, i) => { if (!x.goal) { rows[i] = R.length; R.push(i); } });
         pol = new Int32Array(S.length).fill(-1);
-        for (const i of R) pol[i] = initial(i);
+        if (M.special) {
+          // Ziele, die nicht zufällig rollen (Emotion, Geburt, Essenz, Desecrate, Vaal): Start-Strategie rückwärts vom Ziel aus – sie kommt sicher irgendwann an
+          const back = S.map(() => []), dist = new Int32Array(S.length).fill(-1), queue = [];
+          for (const i of R) S[i].acts.forEach((a, k) => { for (let o = 0; o < a.out.length; o += 2) back[a.out[o]].push(i, k); });
+          S.forEach((x, i) => { if (x.goal) { dist[i] = 0; queue.push(i); } });
+          for (let h = 0; h < queue.length; h++) {
+            const j = queue[h], b = back[j];
+            for (let o = 0; o < b.length; o += 2) if (dist[b[o]] < 0) { dist[b[o]] = dist[j] + 1; pol[b[o]] = b[o + 1]; queue.push(b[o]); }
+          }
+          if (dist[0] < 0) { P.running = false; P.error = L('Dieses Ziel ist von einem neuen Item aus nicht erreichbar.', 'This target can’t be reached from a new item.'); render(); return; }
+        } else for (const i of R) pol[i] = initial(i);
         P.sweeps = 0;
       }
       sol = evaluate();
@@ -1504,11 +1677,11 @@
     const num = (x, d = 1) => x.toLocaleString(LOCALE(), { maximumFractionDigits: d });
     const actName = (id) => (id === 'restart' ? L('Neue Basis nehmen', 'Take a new base') + (C.rune ? ` (+ ${RUNES[C.rune].name})` : '') : actById(id)?.name || id);
     const stDesc = (s) => {
-      if (s.c) return `<b>Corrupted</b><small class="bad">${L('Ziel verfehlt – nicht mehr zu retten', 'target missed – can’t be fixed')}</small>`;
+      if (s.c) return `<b>${L('Ziel verfehlt', 'Target missed')}</b><small class="bad">${L('nicht mehr zu retten (corrupted oder falscher Mod fractured)', 'can’t be fixed (corrupted or wrong mod fractured)')}</small>`;
       const G = P.G, have = [], wrong = [], want = [];
       s.st.forEach((v, j) => (v === 1 ? have : v === 2 ? wrong : want).push(modName(G[j])));
       if (s.d === 't') have.push(L('einer davon Desecrated', 'one of them desecrated'));
-      const db = (g) => (s.d === 'b' + g ? L(', davon 1 Desecrated', ', 1 of them desecrated') : '');
+      const db = (g) => (s.d === 'b' + g ? L(', davon 1 Desecrated', ', 1 of them desecrated') : '') + (s.k === 'b' + g ? L(', davon 1 Crafted', ', 1 of them crafted') : '');
       const bad = [s.b[1] && L(`${s.b[1]} unerwünschte(r) Präfix(e)`, `${s.b[1]} unwanted prefix(es)`) + db(1), s.b[2] && L(`${s.b[2]} unerwünschte(r) Suffix(e)`, `${s.b[2]} unwanted suffix(es)`) + db(2)].filter(Boolean);
       return `<b>${esc(L(...RAR[['normal', 'magic', 'rare'][s.r]]))}</b>${have.length ? `<small class="good">${L('drauf', 'has')}: ${esc(have.join(', '))}</small>` : ''}${wrong.length ? `<small class="warn">${L('falsche Stufe', 'wrong tier')}: ${esc(wrong.join(', '))}</small>` : ''}${bad.length ? `<small class="bad">${esc(bad.join(', '))}</small>` : ''}${!have.length && !wrong.length && !bad.length && s.r ? `<small class="muted">${L('nichts Brauchbares', 'nothing useful')}</small>` : ''}`;
     };
@@ -1532,6 +1705,8 @@
           </tbody></table></div>
           <p class="muted small">${L('Die häufigsten Situationen; seltene Zustände nicht gezeigt. Fertig, sobald alle Ziel-Mods drauf sind.', 'The most common situations; rare states not shown. Done once all target mods are on it.')}</p>
           ${P.use.some((u) => /^des/.test(u.id)) ? `<p class="cr-guide-pre">${L('<b>Desecrate</b>: Knochen auf das Item, dann am <b>Well of Souls</b> aufdecken und den Ziel-Mod wählen, falls er angeboten wird – sonst irgendeine Option. Ein Item kann nur einen Desecrated-Mod haben; <b>Omen of Light</b> + Annulment entfernt genau diesen wieder.', '<b>Desecrate</b>: use the bone on the item, then reveal at the <b>Well of Souls</b> and pick the target mod if it is offered – otherwise any option. An item can only have one desecrated mod; <b>Omen of Light</b> + Annulment removes exactly that one.')}</p>` : ''}
+          ${P.use.some((u) => /^emo/.test(u.id)) ? `<p class="cr-guide-pre">${L('<b>Liquid Emotion</b>: entfernt einen zufälligen Mod und fügt den garantierten Crafted-Mod hinzu. Ein Juwel kann nur einen Crafted-Mod haben.', '<b>Liquid Emotion</b>: removes a random mod and adds the guaranteed crafted mod. A jewel can only have one crafted mod.')}</p>` : ''}
+          ${P.use.some((u) => /^gen/.test(u.id)) ? `<p class="cr-guide-pre">${L(`<b>Genesis Tree</b>: das Item kommt aus einem ${wombgift()}. „Neue Basis“ heißt hier: neuer Wombgift. Annahmen: ${GEN_MODS} Mods bei der Geburt, alle Stufen dieser Mods gleich wahrscheinlich.`, `<b>Genesis Tree</b>: the item comes from a ${wombgift()}. “New base” means a new wombgift here. Assumptions: ${GEN_MODS} mods at birth, all tiers of these mods equally likely.`)}</p>` : ''}
           ${P.use.some((u) => u.id === 'vaal') ? `<p class="cr-guide-pre">${L('<b>Vaal Orb</b> erst, wenn alles andere stimmt: nur 1 von 4 Ausgängen gibt eine Verzauberung, 1 von 4 würfelt bis zu 3 Mods neu – danach ist das Item unveränderbar. Ging es schief, neue Basis.', 'Use the <b>Vaal Orb</b> only once everything else is done: just 1 in 4 outcomes adds an enchantment, 1 in 4 rerolls up to 3 mods – afterwards the item can’t be changed. If it fails, take a new base.')}</p>` : ''}
           <table class="cr-steps"><thead><tr><th>${L('Verbrauch pro fertigem Item', 'Used per finished item')}</th><th class="num">Ø</th><th class="num">${L('Preis', 'Price')}</th></tr></thead><tbody>
             ${P.use.filter((u) => u.id !== 'restart').sort((a, b) => b.n - a.n).slice(0, 10).map((u) => `<tr><td>${esc(actName(u.id))}</td><td class="num">${num(u.n, u.n < 10 ? 2 : 0)}</td><td class="num muted">${fmtPrice(planPrice(u.id) * u.n)}</td></tr>`).join('')}
@@ -1543,8 +1718,9 @@
         <section class="cr-card"><h3>${L('Planer', 'Planner')}</h3>
           <p class="muted small">${L('Der Planer rechnet für jede mögliche Situation deines Items aus, welcher nächste Schritt (Währung, Omen, Essenz oder neue Basis) im Schnitt am günstigsten zum Ziel führt – und zeigt dir das als Wenn-dann-Tabelle.', 'The planner works out, for every possible state of your item, which next step (currency, omen, essence or a new base) is cheapest on average – and shows it as an if-then table.')}</p>
           ${tg.length ? `<ul class="cr-list">${tg.map((g) => `<li class="good"><span class="cr-side-tag">${sideTag(g)}</span><span>${esc(g.label)} <small>T${C.targets[g.key]}+</small></span></li>`).join('')}</ul>`
-            : `<p class="cr-issue">${L('Noch keine Ziel-Mods. Wechsle zum Rechner, klappe die gewünschten Mods auf und markiere die Mindest-Stufe mit ◎.', 'No target mods yet. Switch to the calculator, expand the mods you want and mark the minimum tier with ◎.')}</p>`}
+            : `<p class="cr-issue">${L(`Noch keine Ziel-Mods. Wechsle zum Rechner, klappe die gewünschten Mods auf und markiere die Mindest-Stufe mit ${icon('target')}.`, `No target mods yet. Switch to the calculator, expand the mods you want and mark the minimum tier with ${icon('target')}.`)}</p>`}
           ${f && !f.ok ? f.issues.map((i) => `<div class="cr-issue">${esc(i)}</div>`).join('') : ''}
+          ${f ? f.notes.map((i) => `<p class="muted small">${esc(i)}</p>`).join('') : ''}
           ${runePicker()}
           <div class="cr-sset"><label>${L('Preis Basis (div)', 'Base cost (div)')} <input type="number" min="0" step="0.01" value="${C.sim.baseCost || 0}" data-change="craft-simset" data-f="baseCost"></label></div>
           <button class="btn btn-primary" data-action="craft-plan" ${tg.length ? '' : 'disabled'}>${P?.running ? L('Stopp', 'Stop') : L('Weg berechnen', 'Find the route')}</button>
@@ -1553,7 +1729,7 @@
   }
 
   /* ---------------------------------------------------------- Abläufe speichern / teilen
-     Gespeichert in D.crafts (companion.json, synct mit OneDrive). Mods als [Gruppen-Schlüssel, Stufe],
+     Gespeichert in D.crafts (companion.json). Mods als [Gruppen-Schlüssel, Stufe],
      damit sie unabhängig von der Reihenfolge der poe2db-Daten sind. Code: POE2S1:<base64url JSON>. */
   const toPairs = (mods) => mods.map((i) => [T(i).key, T(i).tier]);
   const fromPairs = (pairs) => (pairs || []).map(([k, n]) => C.groups.find((g) => g.key === k)?.tiers[n - 1]?.i).filter((i) => i != null);
@@ -1561,7 +1737,7 @@
   function snapshot(name) {
     return { name, page: C.page, base: C.base, ilvl: C.ilvl, targets: { ...C.targets }, steps: JSON.parse(JSON.stringify(C.sim.steps)),
       runs: C.sim.runs, baseCost: C.sim.baseCost || 0, from: C.sim.from || 'base',
-      item: { r: C.rarity, mods: toPairs(C.mods), ...(C.des != null ? { d: toPairs([C.des])[0] } : {}), ...(C.frac != null ? { f: toPairs([C.frac])[0] } : {}), ...(C.corrupt ? { c: 1 } : {}) }, ...(C.rune ? { rune: C.rune } : {}), ...(C.catal ? { catal: C.catal } : {}) };
+      item: { r: C.rarity, mods: toPairs(C.mods), ...(C.des != null ? { d: toPairs([C.des])[0] } : {}), ...(C.frac != null ? { f: toPairs([C.frac])[0] } : {}), ...(C.crafted != null ? { k: toPairs([C.crafted])[0] } : {}), ...(C.corrupt ? { c: 1 } : {}) }, ...(C.rune ? { rune: C.rune } : {}), ...(C.catal ? { catal: C.catal } : {}) };
   }
   /** Prüft einen Ablauf (aus Datei/Code) und gibt eine bereinigte Kopie zurück – oder null */
   function cleanFlow(f) {
@@ -1579,6 +1755,8 @@
     if (Array.isArray(d) && typeof d[0] === 'string' && Number.isInteger(d[1])) item.d = [d[0], d[1]];
     const fx = f.item?.f;
     if (Array.isArray(fx) && typeof fx[0] === 'string' && Number.isInteger(fx[1])) item.f = [fx[0], fx[1]];
+    const kx = f.item?.k;
+    if (Array.isArray(kx) && typeof kx[0] === 'string' && Number.isInteger(kx[1])) item.k = [kx[0], kx[1]];
     if (f.item?.c) item.c = 1;
     return { name: String(f.name || L('Ablauf', 'Flow')).slice(0, 80), page: f.page, base: typeof f.base === 'string' ? f.base : null,
       ilvl: Math.max(1, Math.min(100, +f.ilvl || 82)), targets, steps, runs: Math.max(1, Math.min(100000, +f.runs || 1000)),
@@ -1592,8 +1770,8 @@
     C.targets = { ...f.targets }; C.rarity = f.item.r; C.simRes = null; C.open.clear(); C.rune = f.rune || ''; C.catal = f.catal || ''; C.plan = null;
     C.sim = { steps: JSON.parse(JSON.stringify(f.steps)), runs: f.runs, baseCost: f.baseCost, from: f.from };
     C.corrupt = !!f.item.c;
-    if (C.page === f.page && C.data) { C.mods = fromPairs(f.item.mods); C.des = f.item.d ? fromPairs([f.item.d])[0] ?? null : null; C.frac = f.item.f ? fromPairs([f.item.f])[0] ?? null : null; for (const k of Object.keys(C.targets)) if (!C.groups.some((g) => g.key === k)) delete C.targets[k]; change(); }
-    else { C.mods = []; C.des = null; C.frac = null; C.pendingMods = f.item.mods; C.pendingDes = f.item.d || null; C.pendingFrac = f.item.f || null; loadPage(f.page); }
+    if (C.page === f.page && C.data) { C.mods = fromPairs(f.item.mods); C.des = f.item.d ? fromPairs([f.item.d])[0] ?? null : null; C.frac = f.item.f ? fromPairs([f.item.f])[0] ?? null : null; C.crafted = f.item.k ? fromPairs([f.item.k])[0] ?? null : null; for (const k of Object.keys(C.targets)) if (!C.groups.some((g) => g.key === k)) delete C.targets[k]; change(); }
+    else { C.mods = []; C.des = null; C.frac = null; C.crafted = null; C.pendingCrafted = f.item.k || null; C.pendingMods = f.item.mods; C.pendingDes = f.item.d || null; C.pendingFrac = f.item.f || null; loadPage(f.page); }
     navPush();
   }
   const flowCode = (f) => 'POE2S1:' + btoa(unescape(encodeURIComponent(JSON.stringify({ ...f, v: 1 })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -1612,7 +1790,7 @@
           <button class="btn btn-sm btn-primary" data-flow-load="${f.id}">${L('Laden', 'Load')}</button>
           <button class="icon-btn" data-flow-share="${f.id}" title="${L('Als Code teilen', 'Share as code')}">${icon('share')}</button>
           <button class="icon-btn" data-flow-del="${f.id}" title="${L('Löschen', 'Delete')}">${icon('trash')}</button></li>`; }).join('')}</ul>`
-        : `<p class="muted">${L('Noch nichts gespeichert. Baue einen Ablauf und klicke „Speichern“ – er landet in deiner Datei und ist auch am anderen Rechner da.', 'Nothing saved yet. Build a flow and click “Save” – it goes into your data file and is available on your other computer too.')}</p>`}</div>
+        : `<p class="muted">${L('Noch nichts gespeichert. Baue einen Ablauf und klicke „Speichern“ – er liegt dann bei deinen Daten, mit Konto auch auf deinen anderen Geräten.', 'Nothing saved yet. Build a flow and click “Save” – it is stored with your data, and with an account on your other devices too.')}</p>`}</div>
       <div class="modal-foot"><button class="btn btn-ghost" data-flow-import="1">${icon('download')}${L('Code einfügen', 'Paste code')}</button><span class="spacer"></span>
         <button class="btn btn-ghost" data-action="close-modal">${L('Schließen', 'Close')}</button></div>`);
     m.onclick = (ev) => {
@@ -1646,7 +1824,7 @@
     };
     $('#cr-fsave', m).onclick = () => store(false);
     if (cur) $('#cr-fnew', m).onclick = () => store(true);
-    $('#cr-fname', m).select();
+    autoFocus($('#cr-fname', m), true);
   }
   function importFlow() {
     const m = openModal(`${modalHead(L('Ablauf-Code einfügen', 'Paste flow code'))}
@@ -1662,7 +1840,7 @@
       D.crafts.push(saved); persist(); closeModal(); applyFlow(f, saved.id);
       toast(L(`„${f.name}“ importiert und gespeichert`, `“${f.name}” imported and saved`));
     };
-    $('#cr-fcode', m).focus();
+    autoFocus($('#cr-fcode', m));
   }
 
   /* ---------------------------------------------------------- Einbinden */
@@ -1701,9 +1879,10 @@
   const change = () => { save(); render(); };
   const choosePage = (page) => {
     if (page === C.page && (C.data || C.loading)) return;
-    C.mods = []; C.des = null; C.frac = null; C.catal = ''; C.corrupt = false; C.targets = {}; C.rarity = 'normal'; C.open.clear(); C.simRes = null; C.sim.steps = []; C.flowId = null; C.plan = null; C.rune = ''; loadPage(page);
+    C.mods = []; C.des = null; C.frac = null; C.crafted = null; C.catal = ''; C.corrupt = false; C.targets = {}; C.rarity = 'normal'; C.open.clear(); C.simRes = null; C.sim.steps = []; C.flowId = null; C.plan = null; C.rune = ''; loadPage(page);
   };
   Object.assign(ACTIONS, {
+    'craft-retry': () => loadPage(C.page),
     'craft-fsave': () => saveFlow(),
     'craft-flows': () => openFlows(),
     'craft-fimport': () => importFlow(),
@@ -1722,8 +1901,9 @@
     },
     'craft-change': () => { C.choose = true; render(); navPush(); },
     'craft-stpl': (a) => {
-      if (C.sim.steps.length && !confirm(L('Aktuellen Ablauf ersetzen?', 'Replace the current flow?'))) return;
-      C.sim.steps = simTemplate(a.dataset.k); C.simRes = null; change();
+      const go = () => { C.sim.steps = simTemplate(a.dataset.k); C.simRes = null; change(); };
+      if (!C.sim.steps.length) { go(); return; }
+      askConfirm({ title: L('Aktuellen Ablauf ersetzen?', 'Replace the current flow?'), ok: L('Ersetzen', 'Replace'), text: L('Die jetzigen Schritte gehen verloren, gespeicherte Abläufe bleiben.', 'The current steps are lost, saved flows stay.') }, go);
     },
     'craft-sstep': (a) => {
       const i = +a.dataset.i, st = C.sim.steps;
@@ -1754,8 +1934,12 @@
       if (t.pool === 'bloodmark' && C.mods.some(isBlood)) { toast(L('Nur ein Bloodmark pro Item.', 'Only one bloodmark per item.')); return; }
       if (clash(C.mods, t)) { toast(L('Ein Mod dieser Gruppe ist schon auf dem Item.', 'A mod of this group is already on the item.')); return; }
       if (C.rarity === 'normal') C.rarity = 'magic';
-      if (sides(C.mods)[t.gen - 1] >= MAX[C.rarity][t.gen - 1]) C.rarity = 'rare';
-      if (sides(C.mods)[t.gen - 1] >= C.cap) { toast(L(`Diese Seite ist schon voll (${C.cap}).`, `This side is already full (${C.cap}).`)); return; }
+      const craft = craftedOnly(t.group, t.tier);
+      if (craft && C.crafted != null) { toast(L('Nur ein Crafted-Mod pro Item.', 'Only one crafted mod per item.')); return; }
+      if (sides(C.mods)[t.gen - 1] >= MAX[C.rarity][t.gen - 1] || craft || GENESIS[t.pool]) C.rarity = 'rare';
+      const full = lim(C.mods)[t.gen - 1];
+      if (sides(C.mods)[t.gen - 1] >= full) { toast(L(`Diese Seite ist schon voll (${full}).`, `This side is already full (${full}).`)); return; }
+      if (craft) { C.crafted = t.i; if (t.extra && C.frac == null) C.frac = t.i; }
       if (t.pool === 'desecrated') { C.rarity = 'rare'; C.des = t.i; }
       C.mods.push(t.i); change();
     },
@@ -1764,21 +1948,27 @@
       C.mods = C.mods.filter((x) => x !== i);
       if (C.des === i) C.des = null;
       if (C.frac === i) C.frac = null;
+      if (C.crafted === i) C.crafted = null;
       if (T(i).gen > 2) C.corrupt = false;
       change();
     },
     'craft-frac': (a) => { const i = +a.dataset.i; C.frac = C.frac === i ? null : i; change(); },
+    'craft-crafted': (a) => {
+      const i = +a.dataset.i;
+      if (C.crafted === i && craftedOnly(T(i).group, T(i).tier)) { toast(L('Diesen Mod gibt es nur als Crafted-Mod.', 'This mod only exists as a crafted mod.')); return; }
+      C.crafted = C.crafted === i ? null : i; change();
+    },
     'craft-des': (a) => {
       const i = +a.dataset.i;
       if (C.des != null && C.des !== i && T(C.des).pool === 'desecrated') { toast(L('Das Item hat schon einen Desecrated-Mod.', 'The item already has a desecrated mod.')); return; }
       C.des = C.des === i ? null : i; change();
     },
-    'craft-clear': () => { C.mods = []; C.des = null; C.frac = null; C.corrupt = false; C.rarity = 'normal'; change(); },
+    'craft-clear': () => { C.mods = []; C.des = null; C.frac = null; C.crafted = null; C.corrupt = false; C.rarity = 'normal'; change(); },
     'craft-cleartargets': () => { C.targets = {}; change(); },
     'craft-rarity': (a) => {
-      const r = a.dataset.r, [p, s] = sides(C.mods);
-      if (p > MAX[r][0] || s > MAX[r][1]) { toast(L('Dafür hat das Item zu viele Mods.', 'The item has too many mods for that.')); return; }
-      C.rarity = r; if (r !== 'rare') C.frac = null; change();
+      const r = a.dataset.r, [p, s] = sides(C.mods), max = lim(C.mods, r);
+      if (p > max[0] || s > max[1]) { toast(L('Dafür hat das Item zu viele Mods.', 'The item has too many mods for that.')); return; }
+      C.rarity = r; if (r !== 'rare') { C.frac = null; C.crafted = null; } change();
     },
     'craft-all': () => { C.all = !C.all; render(); },
     'craft-plan': () => {
@@ -1795,11 +1985,11 @@
       $('#cr-ok', m).onclick = () => {
         const r = matchText($('#cr-text', m).value);
         if (!r) { toast(L('Das sieht nicht nach einem Item-Text aus.', 'That doesn’t look like item text.')); return; }
-        C.rarity = r.rarity; C.mods = r.mods; C.des = r.des; C.frac = r.frac; C.corrupt = r.corrupt; if (r.ilvl) C.ilvl = r.ilvl; if (r.rune) C.rune = r.rune;
+        C.rarity = r.rarity; C.mods = r.mods; C.des = r.des; C.frac = r.frac; C.crafted = r.crafted; C.corrupt = r.corrupt; if (r.ilvl) C.ilvl = r.ilvl; if (r.rune) C.rune = r.rune;
         closeModal(); change();
         toast(r.unknown.length ? L(`${r.mods.length} Mods erkannt, ${r.unknown.length} nicht (andere Item-Klasse oder deutscher Text?)`, `${r.mods.length} mods recognised, ${r.unknown.length} not (other item class or non-English text?)`) : L(`${r.mods.length} Mods erkannt`, `${r.mods.length} mods recognised`));
       };
-      $('#cr-text', m).focus();
+      autoFocus($('#cr-text', m));
     },
   });
 

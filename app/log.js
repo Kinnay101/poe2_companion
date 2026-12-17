@@ -63,21 +63,77 @@ async function copyCmd(text) {
 }
 
 /* ---------------------------------------------------------- Auswertung */
-/** Charaktere aus dem ganzen Log (Server: Spielzeit, Tode, Level, Akte) – höchstens alle 10 s neu, und nur wenn neue Zeilen kamen.
- *  `then` wird aufgerufen, wenn sich etwas geändert hat (zum Neuzeichnen). */
-let charsAt = 0, charsId = -1, charsBusy = null;
-function loadChars(then) {
-  if (window.STATIC || !LOG.status?.found) return;
-  if (charsBusy || (charsId === LOG.lastId && LOG.chars) || Date.now() - charsAt < 10000) return;
-  charsAt = Date.now();
-  const id = LOG.lastId;
-  charsBusy = fetch('api/log/chars').then((r) => r.json()).then((j) => {
-    const before = JSON.stringify(LOG.chars || null);
-    LOG.chars = j.chars || [];
-    charsId = id;
-    if (JSON.stringify(LOG.chars) !== before) then?.();
-  }).catch(() => {}).finally(() => { charsBusy = null; });
+/* Charaktere aus dem ganzen Log (Server: Spielzeit, Tode, Level, Akte). LOG.chars = eigene + die anderer Rechner (`host` gesetzt):
+   - aus dem Projektordner, wenn der in OneDrive liegt (cache/logchars-<Rechner>.json, liefert der Server als `others`)
+   - aus dem Konto (Tabelle companion_logs, supabase/log.sql): der Spiele-PC lädt seine Zusammenfassung hoch, Laptop/Handy lesen sie. */
+const LOGS_KEY = 'poe2c.logs', CLOUD_EVERY = 5 * 60e3;
+let charsAt = 0, charsId = -1, charsBusy = false, localChars = null, cloudAt = 0;
+const newest = (chars) => chars.reduce((m, c) => (c.last > m ? c.last : m), '');
+const charsSig = (chars) => chars.map((c) => [c.name, c.level, c.last, c.played, c.deaths, c.acts?.length].join('|')).sort().join('\n');
+/** Spielprotokoll auf diesem Gerät? (sonst nur die Charaktere anderer Rechner) */
+const logHere = () => !window.STATIC && (!LOG.status || LOG.status.found);
+
+/** Stand aus dem Konto [{host, chars}], gemerkt für sofortige Anzeige und offline */
+function cloudLogs() {
+  try { const c = JSON.parse(localStorage.getItem(LOGS_KEY)); return CLOUD.user && c?.uid === CLOUD.user.id ? c.rows : []; } catch { return []; }
 }
+function mergeChars() {
+  const hosts = new Map(Object.entries(localChars?.others || {}));
+  for (const r of cloudLogs()) {
+    if (r.host !== localChars?.host && Array.isArray(r.chars) && newest(r.chars) > newest(hosts.get(r.host) || [])) hosts.set(r.host, r.chars);
+  }
+  const by = new Map((localChars?.chars || []).map((c) => [c.name, c]));
+  for (const [host, chars] of hosts) for (const c of chars) if (!by.has(c.name) || (c.last || '') > (by.get(c.name).last || '')) by.set(c.name, { ...c, host });
+  const list = [...by.values()].sort((x, y) => String(y.last || '').localeCompare(String(x.last || '')));
+  if (JSON.stringify(list) === JSON.stringify(LOG.chars || null)) return;
+  LOG.chars = list;
+  if ($('#modal-root').children.length || query) return;
+  if (view.type === 'log') renderLog($('#content'));
+  else if (view.type === 'builds') drawBuildLog();
+}
+
+/** Charaktere laden und neu zeichnen, wenn sich etwas geändert hat. Vom Server höchstens alle 10 s und nur nach neuen Zeilen, Konto alle 5 Min. */
+async function loadChars() {
+  if (charsBusy) return;
+  const t = Date.now();
+  const local = !window.STATIC && LOG.status && t - charsAt >= 10000 && (!localChars || charsId !== LOG.lastId || t - charsAt > CLOUD_EVERY);
+  const cloud = CLOUD.user && t - cloudAt > CLOUD_EVERY && (window.STATIC || localChars || local);
+  if (!local && !cloud) return;
+  charsBusy = true;
+  try {
+    if (local) {
+      charsAt = t;
+      const id = LOG.lastId, r = await fetch('api/log/chars'), j = await r.json();
+      if (r.ok) { localChars = j; charsId = id; mergeChars(); }
+    }
+    if (cloud) { cloudAt = t; await syncLogs(); }
+  } catch { /* offline oder Tabelle fehlt noch → es bleibt beim letzten Stand */ }
+  finally { charsBusy = false; mergeChars(); }
+}
+async function syncLogs() {
+  const uid = CLOUD.user.id;
+  const rows = await CLOUD.rest('companion_logs?select=host,chars') || [];
+  if (CLOUD.user?.id !== uid) return;
+  const up = async (host, chars) => {
+    await CLOUD.rpc('companion_log_save', { p_host: host, p_chars: chars });
+    const row = rows.find((r) => r.host === host);
+    if (row) row.chars = chars; else rows.push({ host, chars });
+  };
+  const at = (host) => rows.find((r) => r.host === host)?.chars || [];
+  try {
+    if (localChars?.host && localChars.chars.length && charsSig(localChars.chars) !== charsSig(at(localChars.host))) await up(localChars.host, localChars.chars);
+    // Dateien anderer Rechner aus OneDrive nur, wenn im Konto nichts Neueres steht
+    for (const [host, chars] of Object.entries(localChars?.others || {})) if (newest(chars) > newest(at(host))) await up(host, chars);
+  } finally {
+    try { localStorage.setItem(LOGS_KEY, JSON.stringify({ uid, rows })); } catch { /* voll */ }
+  }
+}
+setTimeout(loadChars, 6000);
+setInterval(loadChars, 60e3);   // auch ohne offene Protokoll-Seite, damit der Spiele-PC sein Protokoll ins Konto bringt
+
+const hostNote = (c) => c?.host ? `<p class="muted small">${L('Vom Spielprotokoll auf', 'From the game log on')} ${esc(c.host)}${c.last ? ` · ${L('zuletzt gespielt', 'last played')} ${fmtDate(c.last)}` : ''}</p>` : '';
+const noLogHint = () => emptyBox(L('Noch kein Spielprotokoll vorhanden', 'No game log available yet'),
+  L('Auf diesem Gerät gibt es keine Log-Datei von PoE 2. Öffne den Companion auf deinem Spiele-PC und melde dich dort mit demselben Konto an – dann erscheinen deine Charaktere hier nach ein paar Minuten.', 'There is no PoE 2 log file on this device. Open the companion on your gaming PC and sign in with the same account there – your characters will then show up here after a few minutes.'), false);
 const findChar = (name) => (LOG.chars || []).find((c) => c.name === name) || null;
 
 /** Akte eines Charakters als Tabelle: Spielzeit (Balken), Level von–bis, Tode, fertig am; unten die Summe */
@@ -89,11 +145,11 @@ function actTable(c) {
       <td class="act-time"><span class="act-bar" style="width:${Math.max(3, (a.played / max) * 100).toFixed(1)}%"></span><span>${dur(a.played * 1000)}</span></td>
       <td>${a.lv[0]} → ${a.lv[1]}</td><td>${a.deaths}</td>
       <td class="muted">${a.end ? `${dayOf(a.end)}, ${timeOf(a.end)}` : `<span class="act-open">${L('läuft', 'in progress')}</span>`}</td></tr>`).join('');
-  return `<table class="act-table">
+  return `<div class="act-wrap"><table class="act-table">
     <thead><tr><th>${L('Akt', 'Act')}</th><th>${L('Spielzeit', 'Play time')}</th><th>Level</th><th>${L('Tode', 'Deaths')}</th><th>${L('Fertig', 'Finished')}</th></tr></thead>
     <tbody>${rows}</tbody>
     <tfoot><tr><td>${c.done ? L('Kampagne', 'Campaign') : L('Bisher', 'So far')}</td><td>${dur(sum * 1000)}</td><td>${c.acts[0].lv[0]} → ${c.acts.at(-1).lv[1]}</td><td>${deaths}</td>
-      <td class="muted">${c.done ? `${L('Endgame', 'Endgame')}: ${dayOf(c.done)}, ${timeOf(c.done)}` : ''}</td></tr></tfoot></table>
+      <td class="muted">${c.done ? `${L('Endgame', 'Endgame')}: ${dayOf(c.done)}, ${timeOf(c.done)}` : ''}</td></tr></tfoot></table></div>
     <p class="muted small">${L('Spielzeit = Zeit, in der das Spiel lief und dieser Charakter aktiv war (aus der Client.txt). Ein Akt zählt vom ersten Betreten bis zum ersten Betreten des nächsten Akts; Zurückgehen später zählt nicht mehr dazu.', 'Play time = time the game was running with this character active (from Client.txt). An act counts from first entering it until first entering the next act; going back later is not counted.')}</p>`;
 }
 
@@ -109,9 +165,9 @@ function statusBox() {
   if (!st) return `<div class="log-status">${L('Verbinde …', 'Connecting …')}</div>`;
   if (st.found) return `<div class="log-status ok" title="${esc(st.path)}">${icon('check')}<span>${L('Liest mit', 'Reading')}: <code>${esc(st.path)}</code>${st.autodetected ? L(' (automatisch gefunden)', ' (found automatically)') : ''}</span></div>`;
   return `<div class="log-status warn">${icon('x')}<span>${L(`<b>Client.txt nicht gefunden</b> auf diesem Gerät (${esc(st.host)}).
-    Ist PoE2 hier installiert? Dann trag den Pfad in den <a href="#" data-action="settings">Einstellungen</a> ein –`,
+    Ist PoE2 hier installiert? Dann trag den Pfad in den <a href="#" data-action="settings" data-tab="log">Einstellungen</a> ein –`,
     `<b>Client.txt not found</b> on this device (${esc(st.host)}).
-    Is PoE2 installed here? Then enter its path in <a href="#" data-action="settings">Settings</a> –`)}
+    Is PoE2 installed here? Then enter its path in <a href="#" data-action="settings" data-tab="log">Settings</a> –`)}
     ${L('meist', 'usually')} <code>…\\Path of Exile 2\\logs\\Client.txt</code>.</span></div>`;
 }
 
@@ -121,7 +177,7 @@ function liveCards() {
   // Spiel zu (über 30 Min. keine Zeile)? Dann feste Dauer bis zur letzten Zeile statt weiterlaufender Uhr
   const over = s.lastLine && Date.now() - parseT(s.lastLine) > 30 * 60000;
   const ch = findChar(s.character);
-  loadChars(() => { if (view.type === 'log') renderLog($('#content')); });
+  loadChars();
   return `<div class="live-cards">
     <div class="live-card"><span class="lc-label">${L('Charakter', 'Character')}</span>
       <b>${esc(s.character || '–')}</b><small>${s.class ? `${esc(s.class)} · Level ${s.level}${ch ? ` · ${ch.deaths} ${ch.deaths === 1 ? L('Tod', 'death') : L('Tode', 'deaths')} · ${dur(ch.played * 1000)} ${L('gespielt', 'played')}` : ''}` : L('Noch kein Level-Up im Log', 'No level-up in the log yet')}</small></div>
@@ -207,7 +263,7 @@ function charBlock(c) {
     return `<tr><td>Level ${level}</td><td>${dayOf(t)}, ${timeOf(t)}</td><td class="muted">${prev ? `+${dur(parseT(t) - parseT(prev[0]))}` : ''}</td></tr>`;
   }).join('');
   return `<div class="char-block">
-    <div class="char-head"><div><h3>${esc(c.name)}</h3><span class="muted">${esc(c.cls || '')} · Level ${c.level || '–'}${c.last ? ` · ${L('zuletzt', 'last played')} ${dayOf(c.last)}` : ''}</span></div>${charStats(c)}</div>
+    <div class="char-head"><div><h3>${esc(c.name)}</h3><span class="muted">${esc(c.cls || '')} · Level ${c.level || '–'}${c.last ? ` · ${L('zuletzt', 'last played')} ${dayOf(c.last)}` : ''}${c.host ? ` · ${esc(c.host)}` : ''}</span></div>${charStats(c)}</div>
     ${actTable(c)}
     ${levelChart(c)}
     ${rows ? `<details><summary>${L('Alle Level-Ups', 'All level-ups')}</summary><table class="lv-table">${rows}</table></details>` : ''}
@@ -215,7 +271,7 @@ function charBlock(c) {
 }
 
 function levelsHTML() {
-  loadChars(() => { if (view.type === 'log') renderLog($('#content')); });
+  loadChars();
   const chars = LOG.chars;
   if (!chars) return `<div class="empty"><span class="spinner"></span>${L('Lade …', 'Loading …')}</div>`;
   if (!chars.length) return emptyBox(L('Noch keine Charaktere im Log', 'No characters in the log yet'), L('Sobald ein Charakter aufsteigt, siehst du hier Spielzeit, Tode und die Zeit pro Akt.', 'Once a character levels up you will see play time, deaths and the time per act here.'), false);
@@ -229,6 +285,14 @@ function renderLog(el) {
   const tab = LOG.tab;
   if (tab === 'trades') LOG.seenTrade = LOG.lastId;
   const scroll = el.scrollTop;
+  if (!logHere()) {   // Laptop/Handy ohne PoE 2: nur die Charaktere vom Spiele-PC
+    const some = LOG.chars?.length;
+    el.innerHTML = pageHead(L('Spielprotokoll', 'Game log'), L('Deine Charaktere vom Spiele-PC: Spielzeit, Tode und Zeit pro Akt.', 'Your characters from your gaming PC: play time, deaths and time per act.'))
+      + (some || !LOG.chars ? levelsHTML() : (window.STATIC ? '' : statusBox()) + noLogHint());
+    loadChars();
+    el.scrollTop = scroll;
+    return;
+  }
   el.innerHTML = pageHead(L('Spielprotokoll', 'Game log'), L('Liest die Log-Datei von PoE2 mit – Gebiete, Level-Ups, Tode und Handelsanfragen. Es wird nichts ans Spiel geschickt.', 'Follows the PoE2 log file – zones, level-ups, deaths and trade requests. Nothing is sent to the game.'),
     `<div class="seg">
       <button class="${tab === 'feed' ? 'on' : ''}" data-action="log-tab" data-tab="feed">${L('Verlauf', 'History')}</button>
@@ -269,7 +333,7 @@ HOME_WIDGETS.push(() => {
 });
 
 SETTINGS_SECTIONS.push({
-  pc: true,
+  tab: 'log', pc: true,
   html: (s) => {
     const host = LOG.status?.host || '';
     const auto = LOG.status?.autodetected ? LOG.status.path : '';

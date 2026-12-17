@@ -15,8 +15,8 @@ ICON = ROOT / "app" / "icon.ico"
 
 
 # ------------------------------------------------------------ Icon (.ico) --
-def _png(size: int) -> bytes:
-    """Zeichnet das Companion-Icon (Raute auf dunklem Quadrat) als PNG."""
+def _png(size: int, full: bool = False) -> bytes:
+    """Zeichnet das Companion-Icon (Raute auf dunklem Quadrat) als PNG. full = ohne runde Ecken (Android schneidet selbst zu)."""
     ss = 4  # Supersampling für weiche Kanten
     gold_a, gold_b = (0xF3, 0xD0, 0x8A), (0xB9, 0x83, 0x2C)
     bg = (0x15, 0x18, 0x1E)
@@ -31,7 +31,7 @@ def _png(size: int) -> bytes:
                     y = (py + (sy + .5) / ss) / size * 64
                     # abgerundetes Quadrat (Radius 14)
                     cx, cy = min(max(x, 14), 50), min(max(y, 14), 50)
-                    if (x - cx) ** 2 + (y - cy) ** 2 > 14 ** 2:
+                    if not full and (x - cx) ** 2 + (y - cy) ** 2 > 14 ** 2:
                         continue
                     outer = abs(x - 32) / 19 + abs(y - 32) / 23
                     inner = abs(x - 32) / 9 + abs(y - 32) / 11

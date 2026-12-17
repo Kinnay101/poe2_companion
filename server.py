@@ -8,6 +8,7 @@ Aufruf:
     pythonw server.py            # Server starten (falls nötig) + Fenster öffnen
     python  server.py --no-window  # nur Server, kein Fenster (zum Entwickeln)
     (--restart: intern nach einem Update – kein neues Fenster, Leerlauf-Ende bleibt)
+    (--wake: Knopf „Companion neu starten“ im offenen Fenster, über den Link poe2-companion: – ebenfalls ohne neues Fenster)
 """
 
 import json
@@ -52,6 +53,8 @@ PORT = 8765
 URL = f"http://{HOST}:{PORT}/"
 ALLOWED_HOSTS = {f"{HOST}:{PORT}", f"localhost:{PORT}"}
 IDLE_EXIT_SECONDS = 30 * 60  # Server beendet sich, wenn 30 Min. kein Fenster mehr offen ist
+WAKE_SCHEME = "poe2-companion"  # eigener Link, mit dem das offene Fenster den beendeten Server wieder starten kann
+WAKE_READY = False
 BACKUPS_TO_KEEP = 14
 
 _last_request = time.time()
@@ -66,7 +69,7 @@ def tree_for(line: str):
     if not line:
         return TREE
     if not LINE.match(line):
-        raise ValueError("ungültige Baum-Version")
+        raise ValueError("unknown tree version")
     if line_of(TREE.source().get("label", "")) == line:
         return TREE
     if line not in TREE_LINES:
@@ -94,12 +97,13 @@ def atlas_for(line: str):
     if not line or line == atlas_line():
         return ATLAS
     if not ATLAS_LINE.match(line):
-        raise ValueError("ungültige Atlas-Version")
+        raise ValueError("unknown atlas version")
     if line not in ATLAS_LINES:
         ATLAS_LINES[line] = AtlasTree(ROOT / "cache" / f"atlas-{line}", line=line, versions_file=ATLAS.versions_file)
     return ATLAS_LINES[line]
 CRAFT = CraftDB(ROOT / "cache" / "craft")
 UPDATER = Updater(ROOT)
+ThreadingHTTPServer.request_queue_size = 64   # Standard 5: bei vielen Bildern auf einmal lehnt Windows sonst Verbindungen ab
 SERVER = None  # ThreadingHTTPServer, für den Neustart nach einem Update
 
 
@@ -107,6 +111,14 @@ SERVER = None  # ThreadingHTTPServer, für den Neustart nach einem Update
 
 def file_version() -> str:
     return str(DATA_FILE.stat().st_mtime_ns) if DATA_FILE.exists() else "0"
+
+
+def L(de: str, en: str) -> str:
+    """Fehlertexte in der Sprache der App (wie L() in app.js: Englisch, außer Deutsch ist eingestellt)."""
+    try:
+        return de if (read_data() or {}).get("settings", {}).get("lang") == "de" else en
+    except Exception:
+        return en
 
 
 def read_data():
@@ -211,13 +223,13 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(403, {"error": "forbidden"})
         path = urllib.parse.urlparse(self.path)
         if path.path == "/api/ping":
-            return self._json(200, {"ok": True, "version": file_version()})
+            return self._json(200, {"ok": True, "version": file_version(), "wake": WAKE_READY})
         if path.path == "/api/data":
             try:
                 return self._json(200, {"data": read_data(), "version": file_version(),
                                         "file": str(DATA_FILE)})
             except (OSError, ValueError) as e:
-                return self._json(500, {"error": f"Datei konnte nicht gelesen werden: {e}"})
+                return self._json(500, {"error": L(f"Datei konnte nicht gelesen werden: {e}", f"Could not read the data file: {e}")})
         if path.path == "/api/oembed":
             url = urllib.parse.parse_qs(path.query).get("url", [""])[0]
             try:
@@ -231,7 +243,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path.path == "/api/log":
             return self._json(200, LOG.snapshot(int(arg("since", "0") or 0)))
         if path.path == "/api/log/chars":
-            return self._json(200, {"chars": LOG.characters()})
+            return self._json(200, {"host": LOG.host, "chars": LOG.characters(), "others": LOG.other_hosts()})
         if path.path == "/api/pob":
             # Path-of-Building-Code von einer Teil-Seite holen (pobb.in, pastebin) – nur die Rohdaten, nur feste Adressen
             try:
@@ -239,7 +251,7 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError as e:
                 return self._json(400, {"error": str(e)})
             except Exception as e:
-                return self._json(502, {"error": f"Code konnte nicht geladen werden: {e}"})
+                return self._json(502, {"error": L(f"Code konnte nicht geladen werden: {e}", f"Could not load the code: {e}")})
         if path.path == "/api/update":
             return self._json(200, UPDATER.status(force=arg("refresh") == "1"))
         if path.path == "/api/market/leagues":
@@ -248,14 +260,23 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json(200, {"leagues": market.leagues(), "old": market.leagues(old=True)})
                 return self._json(200, {"leagues": market.leagues(), "types": market.types()})
             except Exception as e:
-                return self._json(502, {"error": f"poe.ninja nicht erreichbar: {e}"})
+                return self._json(502, {"error": L(f"poe.ninja nicht erreichbar: {e}", f"Could not reach poe.ninja: {e}")})
+        if path.path == "/api/market/history":
+            try:
+                return self._json(200, market.history(arg("league", "Standard"), arg("type", "Currency"), arg("id")))
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except market.NoHistory:
+                return self._json(404, {"error": "kein Verlauf", "none": True})
+            except Exception as e:
+                return self._json(502, {"error": L(f"poe.ninja nicht erreichbar: {e}", f"Could not reach poe.ninja: {e}")})
         if path.path == "/api/market":
             try:
                 return self._json(200, market.prices(arg("league", "Standard"), arg("type", "Currency")))
             except ValueError as e:
                 return self._json(400, {"error": str(e)})
             except Exception as e:
-                return self._json(502, {"error": f"poe.ninja nicht erreichbar: {e}"})
+                return self._json(502, {"error": L(f"poe.ninja nicht erreichbar: {e}", f"Could not reach poe.ninja: {e}")})
         if path.path == "/api/tree/versions":
             cur = line_of(TREE.source().get("label", ""))
             return self._json(200, {"current": cur, "lines": [{k: v[k] for k in ("line", "label", "date")} for v in tree_versions(TREE.versions_file)]})
@@ -265,12 +286,12 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError as e:
                 return self._json(400, {"error": str(e)})
             except Exception as e:
-                return self._json(502, {"error": f"Baum-Daten konnten nicht geladen werden: {e}"})
+                return self._json(502, {"error": L(f"Baum-Daten konnten nicht geladen werden: {e}", f"Could not load the tree data: {e}")})
         if path.path == "/api/items":
             try:
                 return self._bytes(ITEMS.data(refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
             except Exception as e:
-                return self._json(502, {"error": f"Item-Liste konnte nicht geladen werden: {e}"})
+                return self._json(502, {"error": L(f"Item-Liste konnte nicht geladen werden: {e}", f"Could not load the item list: {e}")})
         if path.path.startswith("/item-art/"):
             try:
                 body = ITEMS.art(urllib.parse.unquote(path.path[len("/item-art/"):]))
@@ -285,9 +306,9 @@ class Handler(SimpleHTTPRequestHandler):
             try:
                 return self._bytes(CRAFT.mods(arg("page"), refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
             except KeyError:
-                return self._json(400, {"error": "unbekannte Item-Klasse"})
+                return self._json(400, {"error": L("unbekannte Item-Klasse", "Unknown item class")})
             except Exception as e:
-                return self._json(502, {"error": f"Mod-Daten konnten nicht geladen werden: {e}"})
+                return self._json(502, {"error": L(f"Mod-Daten konnten nicht geladen werden: {e}", f"Could not load the mod data: {e}")})
         if path.path == "/api/atlas/versions":
             cur = atlas_line()
             return self._json(200, {"current": cur, "lines": [{k: v[k] for k in ("line", "game", "date")} for v in ATLAS.versions()]})
@@ -297,7 +318,7 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError as e:
                 return self._json(400, {"error": str(e)})
             except Exception as e:
-                return self._json(502, {"error": f"Atlas-Baum konnte nicht geladen werden: {e}"})
+                return self._json(502, {"error": L(f"Atlas-Baum konnte nicht geladen werden: {e}", f"Could not load the atlas tree: {e}")})
         if path.path.startswith("/atlas-art/"):
             try:
                 body = ATLAS.art(urllib.parse.unquote(path.path[len("/atlas-art/"):]))
@@ -314,7 +335,7 @@ class Handler(SimpleHTTPRequestHandler):
             try:
                 return self._bytes(buildplanner.read(arg("name")), "application/json; charset=utf-8")
             except (ValueError, OSError):
-                return self._json(404, {"error": "Datei nicht gefunden"})
+                return self._json(404, {"error": L("Datei nicht gefunden", "File not found")})
         if path.path.startswith("/tree-assets/"):
             rest = path.path[len("/tree-assets/"):]
             line, _, name = rest.rpartition("/")   # tree-assets/<linie>/<datei> oder tree-assets/<datei> (aktuell)
@@ -366,13 +387,13 @@ class Handler(SimpleHTTPRequestHandler):
         ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
         length = int(self.headers.get("Content-Length", 0))
         if ctype not in IMAGE_TYPES:
-            return self._json(415, {"error": "Nur PNG, JPG, WebP oder GIF"})
+            return self._json(415, {"error": L("Nur PNG, JPG, WebP oder GIF", "Only PNG, JPG, WebP or GIF")})
         if not 0 < length <= MAX_IMAGE_BYTES:
-            return self._json(413, {"error": "Bild ist zu groß (max. 25 MB)"})
+            return self._json(413, {"error": L("Bild ist zu groß (max. 25 MB)", "Image too large (max. 25 MB)")})
         try:
             return self._json(200, {"file": save_image(self.rfile.read(length), ctype)})
         except OSError as e:
-            return self._json(500, {"error": f"Bild konnte nicht gespeichert werden: {e}"})
+            return self._json(500, {"error": L(f"Bild konnte nicht gespeichert werden: {e}", f"Could not save the image: {e}")})
 
     def do_PUT(self):
         global _last_request
@@ -421,7 +442,7 @@ class Handler(SimpleHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
             data, base = payload["data"], payload.get("base")
         except (ValueError, KeyError):
-            return self._json(400, {"error": "ungültige Daten"})
+            return self._json(400, {"error": L("ungültige Daten", "Invalid data")})
         with _write_lock:
             current = file_version()
             if base is not None and base != current and not payload.get("force"):
@@ -430,7 +451,7 @@ class Handler(SimpleHTTPRequestHandler):
             try:
                 return self._json(200, {"version": write_data(data)})
             except OSError as e:
-                return self._json(500, {"error": f"Speichern fehlgeschlagen: {e}"})
+                return self._json(500, {"error": L(f"Speichern fehlgeschlagen: {e}", f"Saving failed: {e}")})
 
 
 POB_SITES = [
@@ -439,19 +460,23 @@ POB_SITES = [
     (re.compile(r"^https?://(?:www\.)?poe\.ninja/poe2/pob/([A-Za-z0-9_-]{3,40})/?$"), "https://poe.ninja/poe2/pob/raw/{}"),
 ]
 # poe.ninja-Charakter: dieselbe Adresse, die Path of Building nimmt (pob2://poeninja/… → poe.ninja/poe2/pob/raw/overview/code?…)
-NINJA_CHAR = re.compile(r"^https?://(?:www\.)?poe\.ninja/poe2/builds/([^/?#]{1,60})/character/([^/?#]{1,80})/([^/?#]{1,80})")
+NINJA_CHAR = re.compile(r"^https?://(?:www\.)?poe\.ninja/poe2/builds/([^/?#]{1,60})/character/([^/?#]{1,400})/([^/?#]{1,400})")
 NINJA_URI = re.compile(r"^pob2:/*poeninja/+overview/code\?(.+)$")
+# PoB-Knopf der Profil-Seite: pob2://poeninja/profile/code/<account>/<liga>/<name>
+NINJA_URI_PROFILE = re.compile(r"^pob2:/*poeninja/+profile/code/([^/?#]{1,400})/([^/?#]{1,60})/([^/?#]{1,400})")
+# Andere Seitensprachen: poe.ninja/de/poe2/…, /pt-br/poe2/… → Sprache weglassen
+NINJA_LANG = re.compile(r"^(https?://(?:www\.)?poe\.ninja)/[a-z]{2}(?:-[a-z]{2,4})?/(?=poe2/)", re.I)
 # Profil-Seite (seit 1.0): poe.ninja/poe2/profile/<account>/<liga>/character/<name>
-NINJA_PROFILE = re.compile(r"^https?://(?:www\.)?poe\.ninja/poe2/profile/([^/?#]{1,80})/([^/?#]{1,60})/character/([^/?#]{1,80})")
+NINJA_PROFILE = re.compile(r"^https?://(?:www\.)?poe\.ninja/poe2/profile/([^/?#]{1,400})/([^/?#]{1,60})/character/([^/?#]{1,400})")
 
 
 def ninja_parts(url: str):
     """poe.ninja-Charakter (Charakterseite, Profilseite oder pob2://poeninja-Link) → (liga, account, name) oder None."""
-    url = (url or "").strip()
+    url = NINJA_LANG.sub(r"\1/", (url or "").strip())
     m = NINJA_CHAR.match(url)
     if m:
         league, account, name = (urllib.parse.unquote(x) for x in m.groups())
-    elif (m := NINJA_PROFILE.match(url)):
+    elif (m := NINJA_PROFILE.match(url) or NINJA_URI_PROFILE.match(url)):
         account, league, name = (urllib.parse.unquote(x) for x in m.groups())
     elif (m := NINJA_URI.match(url)):
         q = urllib.parse.parse_qs(m.group(1))
@@ -543,7 +568,7 @@ def fetch_pob(url: str) -> str:
             return _get_text(raw.replace("overview=" + urllib.parse.quote_plus(league), "overview=" + urllib.parse.quote_plus(alt)))
     if not raw:
         for rx, tpl in POB_SITES:
-            m = rx.match((url or "").strip())
+            m = rx.match(NINJA_LANG.sub(r"\1/", (url or "").strip()))
             if m:
                 raw = tpl.format(m.group(1))
                 break
@@ -560,10 +585,10 @@ def _get_text(url: str) -> str:
 def open_external(url: str) -> bool:
     """Nur http(s)-Adressen, ohne Steuerzeichen – im Standardbrowser öffnen."""
     if not isinstance(url, str) or len(url) > 4000 or any(ord(c) < 32 for c in url):
-        raise ValueError("Ungültige Adresse")
+        raise ValueError("Invalid address")
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.netloc:
-        raise ValueError("Nur http- und https-Links")
+        raise ValueError("Only http and https links")
     if hasattr(os, "startfile"):
         os.startfile(url)   # Windows: Standardbrowser (z. B. Chrome)
         return True
@@ -606,13 +631,11 @@ def window_args() -> list:
 APP_TITLE = "PoE2 Companion"   # <title> in app/index.html = Titel des App-Fensters (Edge/Chrome im App-Modus)
 
 
-def focus_window() -> bool:
-    """Ist das App-Fenster schon offen, nach vorn holen statt ein zweites zu öffnen. True = gefunden.
-    Sucht ein sichtbares Edge/Chrome-Fenster mit genau dem App-Titel (normale Browser-Tabs heißen „… – Microsoft Edge“).
-    Schickt keine Tastendrücke o. Ä. – nur Fenster wiederherstellen und nach vorn (Windows erlaubt das, weil die
-    Verknüpfung uns gerade gestartet hat; sonst blinkt der Eintrag in der Taskleiste)."""
+def find_window():
+    """Fenster-Nummer des offenen App-Fensters oder None: sichtbares Edge/Chrome-Fenster mit genau dem App-Titel
+    (normale Browser-Tabs heißen „… – Microsoft Edge“). Auch minimierte Fenster zählen."""
     if os.name != "nt":
-        return False
+        return None
     try:
         import ctypes
         from ctypes import wintypes
@@ -634,9 +657,21 @@ def focus_window() -> bool:
             return True
 
         user32.EnumWindows(each, 0)
-        if not found:
-            return False
-        hwnd = found[0]
+        return found[0] if found else None
+    except Exception:
+        return None
+
+
+def focus_window() -> bool:
+    """Ist das App-Fenster schon offen, nach vorn holen statt ein zweites zu öffnen. True = gefunden.
+    Schickt keine Tastendrücke o. Ä. – nur Fenster wiederherstellen und nach vorn (Windows erlaubt das, weil die
+    Verknüpfung uns gerade gestartet hat; sonst blinkt der Eintrag in der Taskleiste)."""
+    hwnd = find_window()
+    if not hwnd:
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)   # SW_RESTORE: aus der Taskleiste zurückholen (maximiert bleibt maximiert)
         user32.SetForegroundWindow(hwnd)
@@ -665,7 +700,7 @@ def restart_later():
         time.sleep(0.5)
         SERVER.shutdown()
         SERVER.server_close()
-        args = [a for a in sys.argv[1:] if a != "--restart"]
+        args = [a for a in sys.argv[1:] if a not in ("--restart", "--wake")]
         if "--no-window" not in args:
             args.append("--restart")  # kein zweites Fenster, aber Leerlauf-Ende wie gewohnt
         # Eigener Prozess ohne geerbte Konsole: sonst stirbt der neue Server beim ersten print(),
@@ -692,16 +727,49 @@ def bind_server():
             time.sleep(0.5)
 
 
-def idle_watchdog(server):
+def idle_watchdog(server, step=60):
+    """Beendet den Server, wenn 30 Min. lang keine Anfrage kam und kein App-Fenster mehr offen ist.
+    Gezählt wird nur die Zeit, in der der Rechner wach ist – sonst wäre der Server nach jedem Standby sofort weg."""
+    idle, seen = 0, _last_request
     while True:
-        time.sleep(60)
-        if time.time() - _last_request > IDLE_EXIT_SECONDS:
-            server.shutdown()
-            return
+        time.sleep(step)
+        if _last_request != seen:
+            idle, seen = 0, _last_request
+            continue
+        idle += step
+        if idle < IDLE_EXIT_SECONDS:
+            continue
+        if find_window():   # Fenster offen, der Browser hat es nur schlafen gelegt (z. B. minimiert)
+            idle = 0
+            continue
+        server.shutdown()
+        return
+
+
+def register_wake():
+    """Link poe2-companion: für diesen Windows-Benutzer anmelden (HKCU, keine Admin-Rechte). Startet immer nur genau diesen
+    Server – der Inhalt des Links wird nicht übergeben, eine fremde Seite könnte also höchstens den Companion starten."""
+    global WAKE_READY
+    if os.name != "nt":
+        return
+    try:
+        import winreg
+        exe = Path(sys.executable).with_name("pythonw.exe")
+        if not exe.exists():
+            exe = Path(sys.executable)
+        base = rf"Software\Classes\{WAKE_SCHEME}"
+        for key, name, value in ((base, "", "URL:PoE2 Companion"), (base, "URL Protocol", ""),
+                                 (base + r"\Application", "ApplicationName", "PoE2 Companion"),
+                                 (base + r"\shell\open\command", "", f'"{exe}" "{ROOT / "server.py"}" --wake')):
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as k:
+                winreg.SetValueEx(k, name, 0, winreg.REG_SZ, value)
+        WAKE_READY = True
+    except OSError:
+        pass   # dann bleibt es beim Hinweis auf die Verknüpfung
 
 
 def main():
-    no_window = "--no-window" in sys.argv or "--restart" in sys.argv
+    no_window = any(a in sys.argv for a in ("--no-window", "--restart", "--wake"))
     if "--restart" not in sys.argv and server_running():
         if not no_window and not focus_window():   # schon offen → nur nach vorn holen
             open_window()
@@ -718,6 +786,7 @@ def main():
         threading.Timer(0.3, open_window).start()
     if "--no-window" not in sys.argv:
         threading.Thread(target=idle_watchdog, args=(server,), daemon=True).start()
+        register_wake()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
