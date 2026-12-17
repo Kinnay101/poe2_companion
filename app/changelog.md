@@ -33,6 +33,7 @@
 - Fixed: undo could also remove later changes
 - Fixed: account sync could lose a change made at the same moment
 - Fixed: crafting could crash when switching items, and some simulations never ended
+- Fixed: traps are now listed under two-handed weapons in crafting, with better estimated chances
 - Fixed: many layout problems on small and very large screens
 
 ## 1.0.0 – 2026-12-13

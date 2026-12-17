@@ -76,12 +76,12 @@
       one('Claws', 'Claw', 'Klauen', 'Claws'), one('Daggers', 'Dagger', 'Dolche', 'Daggers'), one('Wands', 'Wand', 'Zauberstäbe', 'Wands'),
       one('One_Hand_Swords', 'One Hand Sword', 'Einhandschwerter', 'One Hand Swords'), one('One_Hand_Axes', 'One Hand Axe', 'Einhandäxte', 'One Hand Axes'),
       one('One_Hand_Maces', 'One Hand Mace', 'Einhandkeulen', 'One Hand Maces'), one('Sceptres', 'Sceptre', 'Zepter', 'Sceptres'),
-      one('Spears', 'Spear', 'Speere', 'Spears'), one('Flails', 'Flail', 'Flegel', 'Flails'), one('Traps', 'TrapTool', 'Fallen', 'Traps')] },
+      one('Spears', 'Spear', 'Speere', 'Spears'), one('Flails', 'Flail', 'Flegel', 'Flails')] },
     { id: 'two', de: 'Zweihandwaffe', en: 'Two-Handed Weapon', classes: [
       one('Bows', 'Bow', 'Bögen', 'Bows'), one('Crossbows', 'Crossbow', 'Armbrüste', 'Crossbows'), one('Staves', 'Staff', 'Stäbe', 'Staves'),
       one('Quarterstaves', 'Warstaff', 'Kampfstäbe', 'Quarterstaves'), one('Two_Hand_Swords', 'Two Hand Sword', 'Zweihandschwerter', 'Two Hand Swords'),
       one('Two_Hand_Axes', 'Two Hand Axe', 'Zweihandäxte', 'Two Hand Axes'), one('Two_Hand_Maces', 'Two Hand Mace', 'Zweihandkeulen', 'Two Hand Maces'),
-      one('Talismans', 'Talisman', 'Talismane', 'Talismans')] },
+      one('Traps', 'TrapTool', 'Fallen', 'Traps'), one('Talismans', 'Talisman', 'Talismane', 'Talismans')] },
     { id: 'jewellery', de: 'Schmuck', en: 'Jewellery', classes: [one('Amulets', 'Amulet', 'Amulette', 'Amulets'), one('Rings', 'Ring', 'Ringe', 'Rings'), one('Belts', 'Belt', 'Gürtel', 'Belts')] },
     { id: 'jewel', de: 'Juwel', en: 'Jewel', classes: ['Ruby', 'Emerald', 'Sapphire', 'Diamond', 'Time-Lost Ruby', 'Time-Lost Emerald', 'Time-Lost Sapphire', 'Time-Lost Diamond']
       .map((n) => ({ page: n.replace(/ /g, '_'), de: n, en: n, match: (b) => b[1] === 'Jewel' && b[0] === n })) },

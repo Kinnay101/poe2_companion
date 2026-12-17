@@ -59,8 +59,8 @@ ALL_PAGES = {p for v in PAGES.values() for p in v}
 # REFS = verwandte Seiten, auf denen derselbe Mod oft eine Gewichtung hat (Gegenprobe: 77–100 % gleich); ANY_REFS = danach für alle.
 _ONE, _TWO = ("One_Hand_Maces", "Spears"), ("Two_Hand_Maces", "Quarterstaves")
 REFS = {
-    **{p: _ONE for p in ("One_Hand_Swords", "One_Hand_Axes", "Claws", "Daggers", "Flails", "Traps")},
-    **{p: _TWO for p in ("Two_Hand_Swords", "Two_Hand_Axes", "Talismans")},
+    **{p: _ONE for p in ("One_Hand_Swords", "One_Hand_Axes", "Claws", "Daggers", "Flails")},
+    **{p: _TWO for p in ("Two_Hand_Swords", "Two_Hand_Axes", "Talismans", "Traps")},
     "Wands": ("Sceptres", "Foci"), "Staves": ("Sceptres", "Foci"),
     "Tower_Shields": ("Bucklers", "Body_Armours_str"), "Targes": ("Bucklers", "Body_Armours_str_dex"),
     "Crest_Shields": ("Bucklers", "Body_Armours_str_int"),
