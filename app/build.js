@@ -150,7 +150,7 @@ function planToBuild(p) {
       return Object.keys(o).length === 1 ? sid : o;
     });
   }).flat().filter(Boolean);
-  const build = { name: p.name, author: p.meta?.author || 'PoE2 Companion' };
+  const build = { name: fullName(p), author: p.meta?.author || 'PoE2 Companion' };
   if (p.meta?.link) build.link = p.meta.link;
   if (raw.description || p.meta?.desc) build.description = raw.description || p.meta.desc;
   if (p.asc) build.ascendancy = p.asc;
@@ -189,7 +189,9 @@ function gearToSlots(gear) {
   });
 }
 
-const buildFileName = (p) => `Companion - ${p.name.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 80) || 'Build'}.build`;
+/** Name mit Variante wie bei Mobalytics („lvl 90 Cluster traps - Fubgun Shadow“), damit der Build Planner die Varianten unterscheidet */
+const fullName = (p) => (p.vg && p.vn ? `${p.vn} - ${p.name}` : p.name);
+const buildFileName = (p) => `Companion - ${fullName(p).replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 80) || 'Build'}.build`;
 
 /* ------------------------------------------------------------ Plan-Code (zum Teilen) */
 async function deflate(text) {
@@ -470,11 +472,51 @@ let importFor = null;   // Build, für den ein Guide importiert wird (Reiter „
 let importReplace = null;   // Build, der durch den Import ersetzt wird („Neue Version einspielen“), sonst null
 /** Gleiche Datei nochmal geladen? Name ohne „ (1)“ vom Browser; dazu muss der Build-Name passen – Mobalytics gibt allen Varianten eines Guides denselben Dateinamen */
 const fileKey = (p) => (p.meta?.file ? `${p.meta.file.replace(/( ?\(\d+\))+(?=\.build$)/i, '')}|${p.meta.raw?.name || ''}` : null);
+const rawName = (p) => String(p.meta?.raw?.name || '').trim();
+/** Name, den der Import vergeben hat (fehlt bei älteren Importen = Name aus der Datei) – weicht p.name davon ab, hat der Nutzer umbenannt */
+const autoName = (p) => p.meta?.auto ?? rawName(p);
+/* Varianten (Mobalytics): ein Guide hat mehrere Stufen („lvl 65+ Concussive“, „lvl 90 Cluster traps“ …). „Download Build File“ liefert
+   eine ZIP mit einer .build pro Variante, Name „<Variante> - <Guide, auf 40 Zeichen gekürzt>“, alle mit demselben Link.
+   Jede Variante bleibt ein normaler Eintrag in D.trees: vg = Gruppe (der Mobalytics-Link), vn = Name der Variante, vi = Reihenfolge. */
+const splitVariant = (name) => { const m = /^(.+?)\s+-\s+(.+)$/.exec(name || ''); return m ? { vn: m[1].trim(), gname: m[2].trim() } : null; };
+function variantKey(plan) {
+  const link = plan.meta?.link || '';
+  if (plan.meta?.src || plan.meta?.raw?.companion || !/^https?:\/\/(www\.)?mobalytics\.gg\//i.test(link)) return null;
+  const s = splitVariant(rawName(plan));
+  return s && { link, ...s };
+}
+const fileBase = (p) => String(p.meta?.file || '').replace(/( ?\(\d+\))+(?=\.(build|json)$)/i, '').replace(/\.(build|json)$/i, '').trim();
+/** Alle Varianten einer Gruppe richten: gleicher Name, Reihenfolge, Favorit/Stichworte/Einordnung; ältere Einzel-Importe mit demselben Link kommen dazu */
+function groupVariants(vg, guide, from, batch, prev) {
+  const mem = D.trees.filter((t) => (t.vg === vg || (!t.vg && t.meta?.link === vg && variantKey(t))) && isGuide(t) === guide);
+  if (!mem.length) return;
+  const known = mem.filter((t) => !batch.has(t.id));   // schon vorher da und nicht neu eingelesen
+  const renamed = mem.find((t) => t.meta?.raw && t.name !== autoName(t));
+  // Vorrang: selbst umbenannt > bisheriger Name der Gruppe > Name der ZIP/des Ordners > Dateiname > Name aus der Datei
+  const name = renamed?.name || prev || known.find((t) => t.vg && t.meta?.auto)?.meta.auto || from
+    || mem.map(fileBase).find((b) => b && !splitVariant(b)) || splitVariant(rawName(mem[0]))?.gname || mem[0].name;
+  const base = known.find((t) => t.vg) || known[0];
+  const order = (t) => (t.vi != null && !batch.has(t.id) ? [0, t.vi] : batch.has(t.id) ? [1, batch.get(t.id)] : [0, 999]);
+  mem.sort((a, b) => order(a)[0] - order(b)[0] || order(a)[1] - order(b)[1]);
+  mem.forEach((t, i) => {
+    t.vg = vg; t.vi = i;
+    t.vn ||= splitVariant(rawName(t))?.vn || t.name;
+    if (t.name === autoName(t) || batch.has(t.id)) { t.name = name; t.meta = { ...(t.meta || {}), auto: name }; }
+    if (base && base !== t && batch.has(t.id)) for (const k of ['fav', 'ord']) if (base[k] != null && t[k] == null) t[k] = base[k];
+    if (base && base !== t && !t.tags?.length && base.tags?.length) t.tags = [...base.tags];
+  });
+}
+/** Variante, die zum Level passt: höchste „lvl N“ ≤ Level, sonst die erste */
+function variantForLevel(list, lvl) {
+  const n = (t) => +(String(t.vn || '').match(/\bl(?:v|vl|evel)\.?\s*(\d+)/i)?.[1] || 0);
+  return (lvl && list.filter((t) => n(t) && n(t) <= lvl).sort((a, b) => n(b) - n(a))[0]) || list[0];
+}
 /** Neue Fassung eines Builds: alles, was der Nutzer selbst eingetragen hat, bleibt */
 function keepOwn(plan, old) {
   const raw = old.meta?.raw;
-  for (const k of ['id', 'guide', 'isGuide', 'fav', 'ord', 'created', 'logChar']) if (old[k] != null) plan[k] = old[k];
-  if (raw ? old.name !== raw.name.trim() : !/\(PoB\)$/.test(old.name)) plan.name = old.name;   // selbst umbenannt
+  for (const k of ['id', 'guide', 'isGuide', 'fav', 'ord', 'created', 'logChar', 'vi']) if (old[k] != null) plan[k] = old[k];
+  if (raw ? old.name !== autoName(old) : !/\(PoB\)$/.test(old.name)) plan.name = old.name;   // selbst umbenannt
+  if (old.vn && old.vg && old.vn !== splitVariant(raw?.name)?.vn) plan.vn = old.vn;   // Variante selbst umbenannt
   if (old.tags?.length) plan.tags = old.tags;
   for (const k of ['notes', 'gearNotes', 'gemNotes']) if (typeof old[k] === 'string' && old[k].trim()) plan[k] = old[k];
   for (const k of ['link', 'author']) if (old.meta?.[k] && (!plan.meta?.[k] || old.meta[k] !== (raw?.[k] || ''))) plan.meta = { ...(plan.meta || {}), [k]: old.meta[k] };
@@ -491,54 +533,157 @@ function planChanges(old, plan) {
   if (!out.length && JSON.stringify([planLine(old), old.cls, old.asc, old.ws || {}, old.lv || {}, old.meta?.desc || '']) !== JSON.stringify([planLine(plan), plan.cls, plan.asc, plan.ws || {}, plan.lv || {}, plan.meta?.desc || ''])) out.push(L('Details geändert', 'details changed'));
   return out.join(', ');
 }
-function addPlan({ plan, unknown, repaired }) {
+const addPlan = (res) => addPlans([res]);
+/** Ein oder mehrere eingelesene Pläne übernehmen. from = Name der ZIP bzw. des Ordners (= Name des Guides), bad = nicht lesbare Dateien */
+function addPlans(list, from = '', bad = []) {
   const target = importFor && D.trees.find((t) => t.id === importFor);
   // „Neue Version einspielen“ bzw. gleiche Datei nochmal → bestehenden Plan aktualisieren statt doppelt anlegen
-  const wanted = importReplace && D.trees.find((t) => t.id === importReplace), replace = !!wanted;
-  const old = wanted || (fileKey(plan) && D.trees.find((t) => fileKey(t) === fileKey(plan))), before = old && clone(D);
+  const wanted = importReplace && D.trees.find((t) => t.id === importReplace), replace = !!wanted && list.length === 1;
+  const guide = wanted ? isGuide(wanted) : !!target || (view.type === 'builds' && BUILDS.kind === 'guide');
+  const before = clone(D), used = new Set(), batch = new Map(), done = [], prev = new Map();
   importReplace = null;
-  if (plan.atlasCode) { const a = ATLAS.fromCode(plan.atlasCode); (D.atlas ||= []).push(a); plan.atlas = a.id; }
-  else if (old?.atlas) plan.atlas = old.atlas;
-  delete plan.atlasCode;
-  plan.tv ||= TREE.line;
-  if (TREE.adj && planLine(plan) === TREE.line) plan.nodes = connectOrder(plan);   // ältere Codes: Weg rückwärts gespeichert
-  if (!replace && view.type === 'builds' && BUILDS.kind === 'guide') plan.isGuide = true;   // unter „Guides“ importiert
-  for (const [k, it] of Object.entries(plan.gear || {})) {   // Build-Dateien enthalten keine Runen: selbst eingetragene behalten
-    const was = old?.gear?.[k];
-    if (was?.runes?.length && !it.runes && was.base === it.base && was.name === it.name) applyRunes(it, was.runes);
-  }
-  const fileName = plan.name, changes = old && planChanges(old, plan);
-  if (old) { const guide = plan.isGuide; keepOwn(plan, old); if (guide) plan.isGuide = true; D.trees[D.trees.indexOf(old)] = plan; } else D.trees.push(plan);
+  list.forEach(({ plan, unknown, repaired }, i) => {
+    const key = variantKey(plan);
+    // Varianten: die gleichnamige Variante aktualisieren (auch bei „Neue Version“ – die Datei kann eine andere Variante sein)
+    let old = replace && !(key && wanted.vg === key.link) ? wanted : null;
+    if (!old && key) old = D.trees.find((t) => !used.has(t.id) && (t.vg === key.link || t.meta?.link === key.link) && rawName(t) === rawName(plan) && isGuide(t) === guide);
+    if (!old && fileKey(plan)) old = D.trees.find((t) => !used.has(t.id) && fileKey(t) === fileKey(plan));
+    if (old) used.add(old.id);
+    if (plan.atlasCode) { const a = ATLAS.fromCode(plan.atlasCode); (D.atlas ||= []).push(a); plan.atlas = a.id; }
+    else if (old?.atlas) plan.atlas = old.atlas;
+    delete plan.atlasCode;
+    plan.tv ||= TREE.line;
+    if (TREE.adj && planLine(plan) === TREE.line) plan.nodes = connectOrder(plan);   // ältere Codes: Weg rückwärts gespeichert
+    if (guide) plan.isGuide = true;   // unter „Guides“, als Guide eines Builds oder als neue Fassung eines Guides importiert
+    for (const [k, it] of Object.entries(plan.gear || {})) {   // Build-Dateien enthalten keine Runen: selbst eingetragene behalten
+      const was = old?.gear?.[k];
+      if (was?.runes?.length && !it.runes && was.base === it.base && was.name === it.name) applyRunes(it, was.runes);
+    }
+    const fileName = plan.name, changes = old && planChanges(old, plan);
+    if (key) { plan.vg = key.link; plan.vn = key.vn; plan.name = key.gname; plan.meta.auto = key.gname; if (old?.vg && old.meta?.auto) prev.set(key.link, old.meta.auto); }
+    if (old) { const g = plan.isGuide; keepOwn(plan, old); if (g) plan.isGuide = true; D.trees[D.trees.indexOf(old)] = plan; } else D.trees.push(plan);
+    batch.set(plan.id, i);
+    done.push({ plan, old, changes, unknown, repaired, fileName });
+  });
+  for (const vg of new Set(done.map((d) => d.plan.vg).filter(Boolean))) groupVariants(vg, guide, from, batch, prev.get(vg));
   const undo = () => { const u = undoTo(before); return { ...u, fn: () => { embedUnmount(); u.fn(); } }; };
+  const unknown = done.reduce((s, d) => s + (d.unknown || 0), 0), repaired = done.reduce((s, d) => s + (d.repaired || 0), 0);
   const extra = (unknown ? L(` ${unknown} Knoten passen nicht zum aktuellen Baum (anderer Spielstand?).`, ` ${unknown} nodes don’t match the current tree (different game version?).`) : '')
-    + (repaired ? L(` ${repaired} Knoten ergänzt, damit der Baum zusammenhängt (Baum hat sich seit dem Build geändert).`, ` ${repaired} nodes added to keep the tree connected (the tree changed since this build).`) : '');
-  if (replace) {   // man bleibt, wo man ist (Liste, Guide selbst oder Reiter „Guide“)
-    const other = plan.name !== fileName && fileName !== (old.meta?.raw?.name.trim() || fileName) ? L(` Der Build in der Datei heißt „${fileName}“.`, ` The build in the file is called “${fileName}”.`) : '';
-    importFor = null;
+    + (repaired ? L(` ${repaired} Knoten ergänzt, damit der Baum zusammenhängt (Baum hat sich seit dem Build geändert).`, ` ${repaired} nodes added to keep the tree connected (the tree changed since this build).`) : '')
+    + (bad.length ? L(` Nicht lesbar: ${bad.join(', ')}.`, ` Could not read: ${bad.join(', ')}.`) : '');
+  const label = (p) => (p.vg ? `${p.name} – ${p.vn}` : p.name);
+  importFor = null;
+  if (replace && done[0].old) {   // man bleibt, wo man ist (Liste, Guide selbst oder Reiter „Guide“)
+    const { plan, old, changes, fileName } = done[0];
+    const other = !plan.vg && plan.name !== fileName && fileName !== (old.meta?.raw?.name.trim() || fileName) ? L(` Der Build in der Datei heißt „${fileName}“.`, ` The build in the file is called “${fileName}”.`) : '';
     embedUnmount(); persist(); closeModal(); render();
-    toast((changes ? L(`„${plan.name}“ aktualisiert: ${changes}.`, `“${plan.name}” updated: ${changes}.`) : L(`„${plan.name}“ ist schon auf diesem Stand – keine Änderung.`, `“${plan.name}” already matches this version – nothing changed.`)) + other + extra, { ...(changes ? undo() : {}), ms: 12000 });
+    toast((changes ? L(`„${label(plan)}“ aktualisiert: ${changes}.`, `“${label(plan)}” updated: ${changes}.`) : L(`„${label(plan)}“ ist schon auf diesem Stand – keine Änderung.`, `“${label(plan)}” already matches this version – nothing changed.`)) + other + extra, { ...(changes ? undo() : {}), ms: 12000 });
     return;
   }
-  TREE.planId = plan.id;
-  TREE.level = plan.lv ? 1 : null; TREE.follow = false;
-  importFor = null;
-  const asGuide = target && target.id !== plan.id;
-  if (asGuide) { linkGuide(target, plan.id); TREE.level = null; }   // Guide: gleich der fertige Baum, nicht Level 1
+  // Angezeigt wird die erste Variante (bzw. als Guide eines Builds die, die zu dessen Level passt); „Neue Version“ mit mehreren Dateien: man bleibt, wo man ist
+  const plans = done.map((d) => d.plan).sort((a, b) => (a.vi ?? 0) - (b.vi ?? 0));
+  if (wanted) { const upd = done.filter((d) => d.old).length; embedUnmount(); persist(); closeModal(); render();
+    toast(L(`„${plans[0].name}“: ${done.length} Varianten eingespielt (${upd} aktualisiert, ${done.length - upd} neu).`, `“${plans[0].name}”: ${done.length} variants imported (${upd} updated, ${done.length - upd} new).`) + extra, { ...undo(), ms: 12000 });
+    return; }
+  const first = target && plans.length > 1 ? (plans.find((p) => p.id === target.guide) || variantForLevel(plans, ownLevel(target))) : plans[0];
+  TREE.planId = first.id;
+  TREE.level = first.lv ? 1 : null; TREE.follow = false;
+  const asGuide = target && target.id !== first.id;
+  if (asGuide) { linkGuide(target, first.id); TREE.level = null; }   // Guide: gleich der fertige Baum, nicht Level 1
   persist(); closeModal();
   BUILDS.tab = asGuide ? 'guide' : 'overview';
-  if (asGuide && view.id === target.id) renderBuilds(); else setView({ type: 'builds', id: asGuide ? target.id : plan.id });
-  toast((old ? L(`„${plan.name}“ war schon da und wurde aktualisiert: ${changes || 'keine Änderung'}.`, `“${plan.name}” already existed and was updated: ${changes || 'no changes'}.`)
-    : L(`„${plan.name}“ importiert: ${plan.nodes.length} Knoten${plan.skills ? `, ${plan.skills.length} Gems` : ''}.`, `“${plan.name}” imported: ${plan.nodes.length} nodes${plan.skills ? `, ${plan.skills.length} gems` : ''}.`)) + extra, { ...(old && changes ? undo() : {}), ms: 9000 });
+  if (asGuide && view.id === target.id) renderBuilds(); else setView({ type: 'builds', id: asGuide ? target.id : first.id });
+  const changed = done.some((d) => d.old && d.changes);
+  if (done.length > 1) {
+    const upd = done.filter((d) => d.old).length, groups = new Set(plans.map((p) => p.vg || p.id)).size;
+    toast((groups === 1 && first.vg ? L(`„${first.name}“: ${done.length} Varianten`, `“${first.name}”: ${done.length} variants`) : L(`${done.length} Builds`, `${done.length} builds`))
+      + (upd ? L(` übernommen (${upd} schon da und aktualisiert).`, ` imported (${upd} already existed and ${upd === 1 ? 'was' : 'were'} updated).`) : L(' importiert.', ' imported.'))
+      + (first.vg && groups === 1 ? L(' Oben kannst du zwischen den Varianten wechseln.', ' Switch between the variants at the top.') : '') + extra, { ...(changed ? undo() : {}), ms: 9000 });
+    return;
+  }
+  const { plan, old, changes } = done[0];
+  toast((old ? L(`„${label(plan)}“ war schon da und wurde aktualisiert: ${changes || 'keine Änderung'}.`, `“${label(plan)}” already existed and was updated: ${changes || 'no changes'}.`)
+    : L(`„${label(plan)}“ importiert: ${plan.nodes.length} Knoten${plan.skills ? `, ${plan.skills.length} Gems` : ''}.`, `“${label(plan)}” imported: ${plan.nodes.length} nodes${plan.skills ? `, ${plan.skills.length} gems` : ''}.`)) + extra, { ...(changed ? undo() : {}), ms: 9000 });
 }
 
-async function importFile(file) {
-  await loadItems();
-  try {
-    const text = await file.text();
-    addPlan(await fileToPlan(JSON.parse(text), file.name));
-  } catch (err) {
-    toast(err.message && !/JSON/.test(err.message) ? err.message : L('Die Datei konnte nicht gelesen werden – ist es eine .build-Datei?', 'Could not read the file – is it a .build file?'));
+/* Dateien einlesen: .build/.json direkt, ZIP (Mobalytics: eine .build pro Variante) entpackt, Ordner durchsucht */
+const MAX_FILES = 60;
+/** ZIP-Datei → [{name, text}] der .build-/.json-Dateien darin (Verfahren „stored“ und „deflate“, wie Mobalytics/Windows sie schreiben) */
+async function unzip(buf) {
+  const v = new DataView(buf), u8 = new Uint8Array(buf), dec = new TextDecoder();
+  let e = buf.byteLength - 22;
+  while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error(L('Die ZIP-Datei ist beschädigt.', 'The ZIP file is damaged.'));
+  const out = [];
+  for (let i = 0, n = v.getUint16(e + 10, true), p = v.getUint32(e + 16, true); i < n && out.length < MAX_FILES; i++) {
+    if (v.getUint32(p, true) !== 0x02014b50) break;
+    const method = v.getUint16(p + 10, true), size = v.getUint32(p + 20, true), nlen = v.getUint16(p + 28, true), off = v.getUint32(p + 42, true);
+    const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+    if (!/\.(build|json)$/i.test(name) || /(^|\/)(__MACOSX|\.)/.test(name) || size > 4e6) continue;
+    const start = off + 30 + v.getUint16(off + 26, true) + v.getUint16(off + 28, true), raw = u8.subarray(start, start + size);
+    if (method !== 0 && method !== 8) continue;
+    const bytes = method === 0 ? raw : new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    out.push({ name: name.split('/').pop(), text: dec.decode(bytes) });
   }
+  return out;
+}
+/** Beim Hineinziehen synchron aufrufen (Ordner-Einträge gibt es nur während des Events) */
+const dropEntries = (dt) => { const e = [...(dt?.items || [])].filter((i) => i.kind === 'file').map((i) => i.webkitGetAsEntry?.()).filter(Boolean); return e.length ? e : [...(dt?.files || [])]; };
+const isBuildFile = (name) => /\.(build|zip)$/i.test(name);
+/** Hat das Hineinziehen etwas für den Import? (Ordner zählen immer) */
+const dropHasBuilds = (list) => list.some((x) => x.isDirectory || isBuildFile(x.name));
+/** Dateien/Ordner-Einträge → [{name, text, from}]; from = Name der ZIP bzw. des Ordners */
+async function readSources(list) {
+  const out = [];
+  const add = async (file, from) => {
+    if (out.length >= MAX_FILES) return;
+    if (/\.zip$/i.test(file.name)) { for (const f of await unzip(await file.arrayBuffer())) out.push({ ...f, from: file.name.replace(/( ?\(\d+\))*\.zip$/i, '').trim() }); }
+    else if (/\.(build|json)$/i.test(file.name) && file.size < 4e6) out.push({ name: file.name, text: await file.text(), from });
+  };
+  const walk = async (entry, from, depth) => {
+    if (entry.isFile) { await add(await new Promise((res, rej) => entry.file(res, rej)), from); return; }
+    if (!entry.isDirectory || depth > 3) return;
+    const r = entry.createReader();
+    for (let part; (part = await new Promise((res, rej) => r.readEntries(res, rej))).length && out.length < MAX_FILES;) for (const x of part) await walk(x, from || entry.name, depth + 1);
+  };
+  for (const x of list) {
+    if (x instanceof File) { const dir = (x.webkitRelativePath || '').split('/'); await add(x, dir.length > 1 ? dir[0] : ''); }
+    else await walk(x, '', 0);
+  }
+  return out;
+}
+async function importSources(list) {
+  let src;
+  try { src = await readSources(list); } catch (err) { toast(err.message || L('Die Dateien konnten nicht gelesen werden.', 'Could not read the files.')); return; }
+  if (!src.length) { toast(L('Keine Build-Datei gefunden – erwartet wird eine .build-Datei, die ZIP von Mobalytics oder ein Ordner damit.', 'No build file found – expected a .build file, the ZIP from Mobalytics or a folder with them.')); return; }
+  await loadItems();
+  const res = [], bad = [];
+  let error = '';
+  for (const s of src) {
+    try { res.push(await fileToPlan(JSON.parse(s.text), s.name)); } catch (err) { bad.push(s.name); error ||= err.message && !/JSON/.test(err.message) ? err.message : ''; }
+  }
+  if (!res.length) { toast(error || L('Die Datei konnte nicht gelesen werden – ist es eine .build-Datei?', 'Could not read the file – is it a .build file?')); return; }
+  const from = [...new Set(src.map((s) => s.from).filter(Boolean))];
+  addPlans(res, from.length === 1 ? from[0] : '', res.length > 1 || src.length > 1 ? bad : []);
+}
+const importFile = (file) => importSources([file]);
+/** Feld zum Hineinziehen/Auswählen von Build-Dateien (Import-Dialog, „Neuer Guide“); bindDropZone() hängt die Ereignisse an */
+const dropZone = (id, text) => `<div class="drop-wrap" id="${id}"><button type="button" class="drop-zone">${icon('upload')}
+    <span><b>${isTouch() ? L('Dateien auswählen', 'Choose files') : L('Hierher ziehen oder auswählen', 'Drop here or choose')}</b>
+    <small>${text || L('.build-Datei, die ZIP von Mobalytics („Download Build File“) oder einen Ordner damit – alle Varianten eines Guides auf einmal', '.build file, the ZIP from Mobalytics (“Download Build File”) or a folder with them – all variants of a guide at once')}</small></span></button>
+  ${isTouch() ? '' : `<button type="button" class="btn btn-sm btn-ghost" data-dir>${icon('folder')}${L('Ordner auswählen', 'Choose folder')}</button>`}
+  <input type="file" accept=".build,.zip,.json,application/json,application/zip" multiple hidden><input type="file" webkitdirectory hidden></div>`;
+function bindDropZone(wrap, go) {
+  if (!wrap) return;
+  const zone = $('.drop-zone', wrap), [files, dir] = wrap.querySelectorAll('input[type=file]');
+  zone.onclick = () => files.click();
+  files.onchange = () => files.files.length && go([...files.files]);
+  const d = $('[data-dir]', wrap);
+  if (d) { d.onclick = () => dir.click(); dir.onchange = () => dir.files.length && go([...dir.files]); }
+  zone.addEventListener('dragover', (ev) => { ev.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', (ev) => { ev.preventDefault(); ev.stopPropagation(); zone.classList.remove('over'); go(dropEntries(ev.dataTransfer)); });
 }
 
 async function importFromGame(name) {
@@ -559,10 +704,7 @@ async function openImport(opts) {
     <div class="modal-body">
       ${rep ? `<div class="bi-replace"><p>${L(`Ersetzt Passivbaum, Gems und Ausrüstung von <b>${esc(rep.name)}</b>. Verknüpfung, eigener Name, Notizen, Stichworte und Favorit bleiben.`, `Replaces the passive tree, gems and equipment of <b>${esc(rep.name)}</b>. Links to your builds, your own name, notes, tags and favourite stay.`)}</p>
         ${webLink(rep.meta?.link) ? `<a class="btn btn-sm" href="${esc(webLink(rep.meta.link))}" target="_blank" rel="noopener">${icon('external')}${L('Guide-Seite öffnen', 'Open guide page')}</a>` : ''}</div>` : ''}
-      <div class="field"><span>${L('Build-Datei (.build)', 'Build file (.build)')}</span>
-        <button type="button" class="drop-zone" id="bi-pick">${icon('upload')}
-          <span><b>${L('Datei auswählen', 'Choose file')}</b><small>${isTouch() ? L('z. B. „Download Build File“ von Mobalytics oder poe.ninja', 'e.g. “Download Build File” from Mobalytics or poe.ninja') : L('oder hierher ziehen – z. B. „Download Build File“ von Mobalytics oder poe.ninja', 'or drop it here – e.g. “Download Build File” from Mobalytics or poe.ninja')}</small></span></button>
-        <input type="file" id="bi-file" accept=".build,.json,application/json" hidden></div>
+      <div class="field"><span>${L('Build-Datei', 'Build file')}</span>${dropZone('bi-drop')}</div>
       <div class="field"><span>${L('Aus dem Spielordner', 'From the game folder')}</span><div id="bi-game" class="bi-list muted small">${L('Suche …', 'Searching …')}</div></div>
       <label class="field"><span>${L('Code oder Link', 'Code or link')}</span>
         <textarea id="bi-code" placeholder="POE2C2:… · Path of Building · pobb.in/… · poe.ninja/poe2/profile/…/character/…" spellcheck="false"></textarea>
@@ -571,13 +713,7 @@ async function openImport(opts) {
     </div>
     <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
       <button class="btn btn-primary" id="bi-ok">${L('Code importieren', 'Import code')}</button></div>`);
-  const input = $('#bi-file', m);
-  $('#bi-pick', m).onclick = () => input.click();
-  input.onchange = () => input.files[0] && importFile(input.files[0]);
-  const zone = $('#bi-pick', m);
-  zone.addEventListener('dragover', (ev) => { ev.preventDefault(); zone.classList.add('over'); });
-  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
-  zone.addEventListener('drop', (ev) => { ev.preventDefault(); ev.stopPropagation(); zone.classList.remove('over'); if (ev.dataTransfer.files[0]) importFile(ev.dataTransfer.files[0]); });
+  bindDropZone($('#bi-drop', m), importSources);
   $('#bi-ok', m).onclick = async () => {
     await loadItems();
     try { addPlan(await parsePlanCode($('#bi-code', m).value)); }
@@ -643,12 +779,13 @@ async function openExport(id) {
 
 Object.assign(ACTIONS, { 'tree-import': openImport, 'tree-export': () => openExport() });
 
-// .build-Datei irgendwo auf die Builds-Seite ziehen → importieren
+// .build-Datei, ZIP oder Ordner irgendwo auf die Builds-Seite ziehen → importieren
 window.addEventListener('drop', (ev) => {
-  const f = [...(ev.dataTransfer?.files || [])].find((x) => /\.build$/i.test(x.name));
-  if (!f || view.type !== 'builds' || !TREE.data) return;
+  if (view.type !== 'builds' || !TREE.data) return;
+  const list = dropEntries(ev.dataTransfer);
+  if (!dropHasBuilds(list)) return;
   ev.preventDefault();
   importReplace = null;
   importFor = view.id && BUILDS.tab === 'guide' ? view.id : null;   // auf den Reiter „Guide“ gezogen
-  importFile(f);
+  importSources(list);
 });

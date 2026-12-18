@@ -147,13 +147,38 @@ const gemInfo = (id) => ITEMDB?.gems?.[id] || [gemName(id), null, 'a'];
 const isGuide = (p) => p.isGuide ?? (!p.guide && D.trees.some((t) => t.guide === p.id));
 /** Vor dem Lösen/Löschen: der Guide von p bleibt unter „Guides“, auch wenn kein Build mehr auf ihn zeigt */
 const keepGuide = (p) => { const g = guideOf(p); if (g && isGuide(g)) g.isGuide = true; };
+/** Varianten eines Guides (Mobalytics: „lvl 65+“, „lvl 90“ …; vg/vn/vi, siehe groupVariants() in build.js) in ihrer Reihenfolge; ohne Gruppe nur p selbst */
+const variants = (p) => (!p ? [] : !p.vg ? [p] : D.trees.filter((t) => t.vg === p.vg && isGuide(t) === isGuide(p)).sort((a, b) => (a.vi ?? 0) - (b.vi ?? 0)));
+const vKey = (p) => `${p.vg}|${isGuide(p) ? 1 : 0}`;
+/** Zuletzt angesehene Variante je Gruppe (Karte der Liste öffnet sie wieder) */
+const lastVariant = (() => { try { return JSON.parse(localStorage.getItem('poe2c.variant')) || {}; } catch { return {}; } })();
+function rememberVariant(p) {
+  if (!p?.vg || lastVariant[vKey(p)] === p.id) return;
+  lastVariant[vKey(p)] = p.id;
+  localStorage.setItem('poe2c.variant', JSON.stringify(lastVariant));
+}
+/** Was die Karte einer Gruppe öffnet: zuletzt angesehene Variante, sonst die erste */
+const openVariant = (p) => { const v = variants(p); return v.find((t) => t.id === lastVariant[vKey(p)]) || v[0] || p; };
+/** Eine Karte pro Gruppe */
+function oneCard(list) {
+  const seen = new Set();
+  return list.filter((p) => { if (!p.vg) return true; const k = vKey(p); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+/** Umschalter zwischen den Varianten; action = build-variant (Guide selbst) bzw. guide-variant (Reiter „Guide“ eines Builds) */
+function variantSeg(p, action) {
+  const v = variants(p);
+  if (v.length < 2) return '';
+  return `<div class="bp-variants"><span class="muted small">${L('Variante', 'Variant')}</span><div class="seg">${v.map((t) => `<button class="${t.id === p.id ? 'on' : ''}" aria-pressed="${t.id === p.id}" data-action="${action}" data-id="${t.id}">${esc(t.vn || t.name)}</button>`).join('')}</div></div>`;
+}
 function buildCard(p) {
-  const gems = (p.skills || []).slice(0, 6);
-  return `<article class="bp-card" data-action="build-open" data-id="${p.id}" data-group="${p.fav ? 'fav' : ''}">
+  const gems = (p.skills || []).slice(0, 6), vs = variants(p), shown = vs.length > 1 ? openVariant(p) : p;
+  return `<article class="bp-card" data-action="build-open" data-id="${shown.id}" data-group="${p.fav ? 'fav' : ''}">
     ${portrait(p, 64)}
     <div class="bp-card-main">
       <h3>${esc(p.name)}</h3>
       <div class="muted small">${ascName(p)}${TREE.current && planLine(p) !== TREE.current ? ` · <span class="bp-line" title="${esc(L('Baum der Liga dieses Builds', 'Tree of this build’s league'))}">${L('Baum', 'Tree')} ${esc(planLine(p))}</span>` : ''}${p.meta?.author ? ` · ${L('von', 'by')} ${esc(p.meta.author)}` : ''} · ${L('geändert', 'updated')} ${fmtDate(p.updated)}</div>
+      ${vs.length > 1 ? `<div class="bp-vchips">${vs.map((t) => `<button class="tag ${t.id === shown.id ? 'on' : ''}" data-action="build-open" data-id="${t.id}" title="${L('Variante öffnen', 'Open variant')}">${esc(t.vn || t.name)}</button>`).join('')}</div>`
+    : p.vn ? `<div class="muted bp-vn">${esc(p.vn)}</div>` : ''}
       ${gems.length ? `<div class="bp-gems">${gems.map((g) => { const [n, art] = gemInfo(g.id); return art ? `<img src="${artUrl(art)}" alt="" title="${esc(n)}">` : ''; }).join('')}</div>` : ''}
     </div>
     <div class="bp-card-side">
@@ -212,16 +237,21 @@ async function runRefresh(p, auto) {
 
 /** Reihenfolge der Liste: Favoriten zuerst, dann eigene Reihenfolge (ord, nach dem Verschieben), neue Builds ohne ord ganz oben */
 const listOrder = (a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (a.ord ?? -1) - (b.ord ?? -1) || String(b.updated).localeCompare(String(a.updated));
-DRAG_SAVE.builds = (ids) => { for (const t of D.trees) if (ids.includes(t.id)) t.ord = ids.indexOf(t.id); };   // Ziehen: app.js
+DRAG_SAVE.builds = (ids) => {   // Ziehen: app.js; eine Karte = alle Varianten
+  const pos = new Map();
+  ids.forEach((id, i) => { const p = D.trees.find((t) => t.id === id); for (const t of variants(p)) pos.set(t.id, i); });
+  for (const t of D.trees) if (pos.has(t.id)) t.ord = pos.get(t.id);
+};
 function moveKind(p) {
-  const old = p.isGuide, to = !isGuide(p);
-  p.isGuide = to; persist(); renderBuilds();
+  const vs = variants(p), olds = vs.map((t) => t.isGuide), to = !isGuide(p);
+  vs.forEach((t) => { t.isGuide = to; }); persist(); renderBuilds();
   toast(to ? L(`„${p.name}“ steht jetzt unter „Guides“.`, `“${p.name}” is now under “Guides”.`) : L(`„${p.name}“ steht jetzt unter „Builds“.`, `“${p.name}” is now under “Builds”.`),
-    { label: L('Rückgängig', 'Undo'), fn: () => { const b = D.trees.find((t) => t.id === p.id); if (!b) return; if (old == null) delete b.isGuide; else b.isGuide = old; persist(); renderBuilds(); } });
+    { label: L('Rückgängig', 'Undo'), fn: () => { vs.forEach((x, i) => { const b = D.trees.find((t) => t.id === x.id); if (!b) return; if (olds[i] == null) delete b.isGuide; else b.isGuide = olds[i]; }); persist(); renderBuilds(); } });
 }
 function duplicateBuild(p) {
   const c = JSON.parse(JSON.stringify(p));
-  c.id = uid(); c.name = `${p.name} ${L('(Kopie)', '(copy)')}`; c.created = c.updated = now(); delete c.ord; delete c.fav;
+  c.id = uid(); c.name = `${p.vg && variants(p).length > 1 ? `${p.name} – ${p.vn}` : p.name} ${L('(Kopie)', '(copy)')}`; c.created = c.updated = now(); delete c.ord; delete c.fav;
+  delete c.vg; delete c.vn; delete c.vi;   // Kopie = eigener Eintrag, keine weitere Variante
   if (isGuide(p)) c.isGuide = true;
   if (c.meta?.src) {   // Kopie eines poe.ninja-Charakters = eigener Build: wird nicht mehr überschrieben und ist bearbeitbar
     const ch = ninjaChar(c.meta.src.url || '');
@@ -254,8 +284,8 @@ function buildList() {
   if (!lines.includes(BUILDS.line)) BUILDS.line = '';
   const found = D.trees.filter((p) => (!BUILDS.cls || p.cls === +BUILDS.cls) && (!BUILDS.line || planLine(p) === BUILDS.line)
     && (!q || [p.name, p.meta?.author, ...(p.tags || [])].some((s) => String(s || '').toLowerCase().includes(q))));
-  const list = found.filter((p) => isGuide(p) === guides).sort(listOrder);
-  const nGuides = found.filter(isGuide).length, any = D.trees.some((p) => isGuide(p) === guides);
+  const list = oneCard(found.filter((p) => isGuide(p) === guides).sort(listOrder));   // Varianten eines Guides = eine Karte
+  const nGuides = oneCard(found.filter(isGuide)).length, nBuilds = oneCard(found.filter((p) => !isGuide(p))).length, any = D.trees.some((p) => isGuide(p) === guides);
   const classes = (TREE.lines[TREE.current] || TREE).data?.classes || [];
   const tab = (k, label, n) => `<button class="${BUILDS.kind === k ? 'on' : ''}" aria-pressed="${BUILDS.kind === k}" data-action="build-kind" data-kind="${k}">${label} <span class="bp-count">${n}</span></button>`;
   return `<div class="page-head"><div><h1>Builds &amp; Guides</h1><p>${guides
@@ -264,7 +294,7 @@ function buildList() {
       <div class="page-tools"><button class="btn" data-action="tree-import">${icon('download')}${L('Importieren', 'Import')}</button>
       <button class="btn btn-primary" data-action="build-new">${icon('plus')}${guides ? L('Neuer Guide', 'New guide') : L('Neuer Build', 'New build')}</button></div></div>
     <div class="bp-filter">
-      <div class="seg">${tab('build', 'Builds', found.length - nGuides)}${tab('guide', 'Guides', nGuides)}</div>
+      <div class="seg">${tab('build', 'Builds', nBuilds)}${tab('guide', 'Guides', nGuides)}</div>
       <label class="search">${icon('search')}<input id="bp-q" placeholder="${L('Name, Autor oder Stichwort …', 'Name, author or tag …')}" value="${esc(BUILDS.filter)}"></label>
       <select class="select" id="bp-cls"><option value="">${L('Alle Klassen', 'All classes')}</option>${classes.map((c) => `<option value="${c.idx}" ${String(c.idx) === BUILDS.cls ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
       <select class="select" id="bp-line" aria-label="${L('Liga', 'League')}"><option value="">${L('Alle Ligen', 'All leagues')}</option>${lines.map((l) => `<option value="${esc(l)}" ${l === BUILDS.line ? 'selected' : ''}>${esc(leagueName(l))}</option>`).join('')}</select>
@@ -285,13 +315,15 @@ function buildTop(p) {
       ${portrait(p, 72)}
       <div class="bp-title"><h1>${esc(p.name)} ${p.fav ? `<span class="bp-favmark">${icon('heart')}</span>` : ''}</h1>
         <div class="muted">${ascName(p)}${TREE.current && planLine(p) !== TREE.current ? ` · <span title="${esc(L('Baum der Liga dieses Builds – umstellen im Reiter „Passivbaum“', 'Tree of this build’s league – switch it in the “Passive tree” tab'))}">${L('Baum', 'Tree')} ${esc(lineLabel(planLine(p)))}</span>` : ''}${p.meta?.author ? ` · ${L('von', 'by')} ${esc(p.meta.author)}` : ''}${pts ? ` · ${pts.total} ${L('Punkte', 'points')}, ${pts.asc}/${ASC_POINTS} ${L('Aszendenz', 'ascendancy')}` : ''}</div>
-        ${(p.tags || []).length ? `<div class="bp-tags">${p.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}</div>
+        ${(p.tags || []).length ? `<div class="bp-tags">${p.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}
+        ${variants(p).length < 2 && p.vn ? `<div class="muted small">${L('Variante', 'Variant')}: ${esc(p.vn)}</div>` : ''}</div>
       <div class="bp-head-acts"><button class="icon-btn bp-fav ${p.fav ? 'on' : ''}" data-action="build-fav" data-id="${p.id}" title="${L('Favorit', 'Favourite')}">${icon('heart')}</button>
       ${isGuide(p) && !p.meta?.src?.url ? `<button class="icon-btn" data-action="guide-update" data-id="${p.id}" title="${L('Neue Version einspielen', 'Import new version')}">${icon('refresh')}</button>` : ''}
       <button class="icon-btn" data-action="build-edit" title="${L('Name, Stichworte und Guide-Link', 'Name, tags and guide link')}">${icon('settings')}</button>
       <button class="icon-btn" data-action="tree-export" title="${L('Exportieren', 'Export')}">${icon('share')}</button>
       <button class="icon-btn" data-action="build-delete" title="${L('Löschen', 'Delete')}">${icon('trash')}</button>
       ${BUILDS.tab === 'overview' ? `<button class="btn ${editing(p) ? 'btn-primary' : ''}" data-action="build-editmode">${editing(p) ? `${icon('check')}${L('Fertig', 'Done')}` : `${icon('edit')}${L('Charakter bearbeiten', 'Edit character')}`}</button>` : ''}</div>
+      ${variantSeg(p, 'build-variant')}
     </div>
     <div class="seg bp-tabs">${tabs.map(([k, l]) => `<button class="${BUILDS.tab === k ? 'on' : ''}" data-action="build-tab" data-tab="${k}">${l}</button>`).join('')}</div>${BUILDS.tab === 'guide' ? guideBar(p) : ''}`;
 }
@@ -1218,7 +1250,7 @@ function renderBuilds() {
   if (view.id && !p) { view = { type: 'builds' }; }
   if (BUILDS.edit && BUILDS.edit !== view.id) BUILDS.edit = null;   // anderer Build/Liste → Bearbeiten beendet
   if (p && isGuide(p) && /^(guide|log)$/.test(BUILDS.tab)) BUILDS.tab = 'overview';
-  if (p) { BUILDS.kind = isGuide(p) ? 'guide' : 'build'; autoShown(p); }   // „Zurück“ führt in die passende Liste
+  if (p) { BUILDS.kind = isGuide(p) ? 'guide' : 'build'; autoShown(p); rememberVariant(p); }   // „Zurück“ führt in die passende Liste
   // Jeder Build zeigt seinen eigenen Baum (Liga) – Übersicht/Notables brauchen dessen Daten
   const sp = p && BUILDS.tab === 'guide' ? guideOf(p) || p : p;   // im Reiter „Guide“ der Baum des Guides
   if (p && planLine(sp) !== TREE.line && BUILDS.tab !== 'tree') {
@@ -1231,7 +1263,7 @@ function renderBuilds() {
   const want = !p ? null : BUILDS.tab === 'tree' ? `tree:${p.id}` : BUILDS.tab === 'atlas' && p.atlas ? `atlas:${p.id}:${p.atlas}` : BUILDS.tab === 'guide' && sp !== p && BUILDS.gv === 'tree' ? `guide:${p.id}:${sp.id}` : null;
   // Eingebetteter Baum ist schon da → nur Kopf neu, Baum selbst aktualisiert sich
   if (want && want === BUILDS.embed && $('#bp-top', buildsEl)) {
-    $('#bp-top', buildsEl).innerHTML = buildTop(p); showTab($('.bp-tabs', buildsEl));
+    $('#bp-top', buildsEl).innerHTML = buildTop(p); showTab($('.bp-tabs', buildsEl)); buildsEl.querySelectorAll('.bp-variants .seg').forEach(showTab);
     if (want.startsWith('guide:')) TREE.own = new Set(p.nodes);
     if (isTreeEmbed(want)) refreshTreeUI(); else window.ATLAS.update();
     return;
@@ -1241,7 +1273,7 @@ function renderBuilds() {
   buildsEl.innerHTML = p ? `<div id="bp-top">${buildTop(p)}</div>
     <div class="bp-body ${want ? 'bp-embed' : ''}" id="bp-body">${want ? '' : BUILDS.tab === 'atlas' ? atlasChoice(p) : buildBody(p)}</div>` : buildList();
   $('#content').scrollTop = want ? 0 : scroll;
-  showTab($('.bp-tabs', buildsEl));
+  showTab($('.bp-tabs', buildsEl)); buildsEl.querySelectorAll('.bp-variants .seg').forEach(showTab);
   if (want) { embedMount(p, $('#bp-body', buildsEl)); return; }
   const q = $('#bp-q', buildsEl);
   q?.addEventListener('input', () => { BUILDS.filter = q.value; const pos = q.selectionStart; renderBuilds(); const n = $('#bp-q', buildsEl); n.focus(); n.setSelectionRange(pos, pos); });
@@ -1323,7 +1355,11 @@ Object.assign(ACTIONS, {
   'build-atlas-link': () => { const p = curBuild(); p.atlas = $('#bp-atlas-pick').value; p.updated = now(); persist(); renderBuilds(); },
   'build-atlas-unlink': () => { const p = curBuild(); if (!p) return; delete p.atlas; p.updated = now(); persist(); renderBuilds(); toast(L('Verknüpfung gelöst – der Plan bleibt im Atlas-Baum.', 'Unlinked – the plan stays in the atlas tree.')); },
   'build-set': (a) => { BUILDS.set = +a.dataset.set; if (/^(Weapon|Offhand)/.test(BUILDS.slot || '')) BUILDS.slot = null; renderBuilds(); },
-  'build-fav': (a) => { const p = D.trees.find((t) => t.id === a.dataset.id); p.fav = !p.fav; persist(); renderBuilds(); },
+  'build-fav': (a) => { const p = D.trees.find((t) => t.id === a.dataset.id), on = !p.fav; for (const t of variants(p)) t.fav = on; persist(); renderBuilds(); },
+  'build-variant': (a) => {   // andere Variante desselben Guides, gleicher Reiter
+    if (a.dataset.id === view.id) return;
+    BUILDS.edit = null; BUILDS.slot = null; setView({ type: 'builds', id: a.dataset.id });
+  },
   'build-slot': (a) => {
     const p = shownBuild(), key = a.dataset.slot;
     if (!p.gear?.[key]) { if (editing(p)) openItemEditor(p, key); return; }
@@ -1353,7 +1389,12 @@ Object.assign(ACTIONS, {
     const classes = TREE.data.classes;
     const m = openModal(`${modalHead(fresh ? (p.isGuide ? L('Neuer Guide', 'New guide') : L('Neuer Build', 'New build')) : L('Name und Infos', 'Name and info'))}
       <div class="modal-body">
+        ${fresh ? `<div class="field"><span>${p.isGuide ? L('Guide von Mobalytics?', 'Guide from Mobalytics?') : L('Build-Datei vorhanden?', 'Have a build file?')}</span>${dropZone('be-drop', p.isGuide
+    ? L('Datei(en) hierher ziehen statt von Hand anlegen: die ZIP von „Download Build File“, den entpackten Ordner oder einzelne .build-Dateien – alle Varianten auf einmal', 'Drop the file(s) here instead of creating it by hand: the ZIP from “Download Build File”, the unzipped folder or single .build files – all variants at once')
+    : L('.build-Datei, ZIP oder Ordner hierher ziehen statt von Hand anlegen', 'Drop a .build file, ZIP or folder here instead of creating it by hand'))}</div>
+        <div class="be-or"><span>${L('oder von Hand anlegen', 'or create it by hand')}</span></div>` : ''}
         <label class="field"><span>Name</span><input id="be-name" value="${esc(p.name)}"></label>
+        ${variants(p).length > 1 ? `<label class="field"><span>${L('Name der Variante', 'Variant name')}</span><input id="be-vn" value="${esc(p.vn || '')}"></label>` : ''}
         <div class="ie-row" ${fresh ? '' : 'hidden'}><label class="field"><span>${L('Klasse', 'Class')}</span><select class="select" id="be-cls">${classes.map((c) => `<option value="${c.idx}" ${c.idx === p.cls ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
           <label class="field"><span>${L('Aszendenz', 'Ascendancy')}</span><select class="select" id="be-asc"></select></label></div>
         <label class="field"><span>${L('Stichworte (mit Komma getrennt)', 'Tags (comma separated)')}</span><input id="be-tags" value="${esc((p.tags || []).join(', '))}" placeholder="Starter, Leveling, Endgame, SSF"></label>
@@ -1367,6 +1408,7 @@ Object.assign(ACTIONS, {
     const fillAsc = () => { const c = classes.find((x) => x.idx === +cls.value); asc.innerHTML = (p.asc ? '' : `<option value="">${L('– keine –', '– none –')}</option>`) + c.asc.map((a) => `<option value="${a.id}" ${a.id === p.asc ? 'selected' : ''}>${esc(a.name)}</option>`).join(''); };
     cls.onchange = fillAsc; fillAsc();
     start = formState(m);
+    bindDropZone($('#be-drop', m), (list) => { closeModal(); importReplace = null; importFor = null; importSources(list); });
     $('#be-save', m).onclick = () => {
       p.name = $('#be-name', m).value.trim() || p.name;
       const changed = +cls.value !== p.cls || (asc.value || null) !== (p.asc || null);
@@ -1375,6 +1417,10 @@ Object.assign(ACTIONS, {
       p.tags = $('#be-tags', m).value.split(',').map((t) => t.trim()).filter(Boolean);
       p.meta = { ...(p.meta || {}), link: $('#be-link', m).value.trim(), author: $('#be-author', m).value.trim() };
       p.updated = now();
+      if ($('#be-vn', m)) p.vn = $('#be-vn', m).value.trim() || p.vn;
+      for (const t of fresh ? [] : variants(p)) if (t !== p) {   // Name, Stichworte, Link, Autor gelten für alle Varianten
+        t.name = p.name; t.tags = [...p.tags]; t.meta = { ...(t.meta || {}), link: p.meta.link, author: p.meta.author }; t.updated = p.updated;
+      }
       if (fresh) D.trees.push(p);
       persist(); closeModal();
       if (fresh) { BUILDS.tab = 'overview'; BUILDS.slot = null; setView({ type: 'builds', id: p.id }); BUILDS.edit = p.id; renderBuilds(); }   // neuer Build: gleich bearbeitbar
@@ -1385,8 +1431,26 @@ Object.assign(ACTIONS, {
   'build-delete': (a) => {
     const p = D.trees.find((t) => t.id === a?.dataset?.id) || curBuild();
     if (!p) return;
-    askConfirm({ title: L(`Build „${p.name}“ löschen?`, `Delete build “${p.name}”?`), ok: L('Löschen', 'Delete'),
-      text: L('Baum, Gems, Ausrüstung und Notizen dieses Builds werden entfernt.', 'Its tree, gems, gear and notes will be removed.') },
-    () => undoable(L(`„${p.name}“ gelöscht`, `“${p.name}” deleted`), () => { keepGuide(p); D.trees = D.trees.filter((t) => t.id !== p.id); if (view.id === p.id) view = { type: 'builds' }; if (TREE.planId === p.id) TREE.planId = null; }));
+    const vs = variants(p);
+    const del = (list, title) => askConfirm({ title, ok: L('Löschen', 'Delete'),
+      text: list.length > 1 ? L(`Alle ${list.length} Varianten mit Baum, Gems, Ausrüstung und Notizen werden entfernt.`, `All ${list.length} variants with their tree, gems, gear and notes will be removed.`) : L('Baum, Gems, Ausrüstung und Notizen dieses Builds werden entfernt.', 'Its tree, gems, gear and notes will be removed.') },
+    () => undoable((list.length > 1 ? L(`„${p.name}“ gelöscht (${list.length} Varianten)`, `“${p.name}” deleted (${list.length} variants)`) : L(`„${list[0].vn && vs.length > 1 ? list[0].vn : p.name}“ gelöscht`, `“${list[0].vn && vs.length > 1 ? list[0].vn : p.name}” deleted`)), () => {
+      const ids = new Set(list.map((t) => t.id));
+      for (const t of list) keepGuide(t);
+      // Builds, die einer gelöschten Variante folgen, folgen jetzt einer übrigen
+      const rest = vs.filter((t) => !ids.has(t.id));
+      if (rest.length) for (const t of D.trees) if (ids.has(t.guide)) t.guide = rest[0].id;
+      D.trees = D.trees.filter((t) => !ids.has(t.id));
+      if (ids.has(view.id)) view = rest.length && view.id === p.id ? { type: 'builds', id: rest[0].id } : { type: 'builds' };
+      if (ids.has(TREE.planId)) TREE.planId = null;
+    }));
+    if (vs.length < 2) { del([p], L(`Build „${p.name}“ löschen?`, `Delete build “${p.name}”?`)); return; }
+    const all = () => del(vs, L(`„${p.name}“ mit allen ${vs.length} Varianten löschen?`, `Delete “${p.name}” with all ${vs.length} variants?`));
+    if (!a?.getBoundingClientRect || a.closest('.pop-menu')) { all(); return; }   // aus dem Menü der Karte: der ganze Guide
+    openPop(a, [
+      { icon: 'trash', label: L(`Nur Variante „${p.vn}“`, `Only variant “${p.vn}”`), danger: true, run: () => del([p], L(`Variante „${p.vn}“ löschen?`, `Delete variant “${p.vn}”?`)) },
+      { icon: 'trash', label: L(`Ganzen Guide (${vs.length} Varianten)`, `Whole guide (${vs.length} variants)`), danger: true, run: all },
+    ]);
   },
+
 });

@@ -2,6 +2,12 @@
 
 <!-- Neue Versionen trägt tools/release.py hier oben ein (## X.Y.Z – JJJJ-MM-TT, darunter Punkte mit „- “). -->
 
+## 1.0.2 – 2026-12-18
+
+- Guides: Mobalytics guides with several variants (e.g. lvl 65, lvl 75, lvl 90) become one guide - switch between the variants at the top of the guide and in the Guide tab of your build
+- Import: drop the ZIP from Mobalytics, the unzipped folder or several .build files at once - also into the New guide window
+- Guides: delete a single variant or the whole guide
+
 ## 1.0.1 – 2026-12-17
 
 - Guides: "Builds" is now "Builds & Guides", with a switch between your own builds and guides you follow

@@ -753,6 +753,8 @@ html[lang=de] .gal-item.missing::after { content: "Bild wird noch synchronisiert
 .drop-zone span { display: grid; gap: 2px; }
 .drop-zone small { color: var(--muted); }
 .drop-zone .ic { width: 22px; height: 22px; flex: none; }
+.drop-wrap { display: grid; gap: 6px; justify-items: start; }
+.drop-wrap .drop-zone { min-height: 64px; }
 .bi-list { display: grid; gap: 4px; max-height: 180px; overflow-y: auto; }
 .bi-file { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
 .bi-file:hover { border-color: var(--gold); }
@@ -829,6 +831,18 @@ html[lang=de] .gal-item.missing::after { content: "Bild wird noch synchronisiert
 .bp-card-tags { display: contents; }
 .bp-gems { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .bp-gems img { width: 34px; height: 34px; border-radius: 8px; background: #11141a; border: 1px solid var(--border); object-fit: contain; }
+/* Varianten eines Guides (Mobalytics): Karte = Chips, im Guide/Reiter „Guide“ ein Umschalter */
+.bp-vchips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.bp-vchips .tag { font: inherit; font-size: calc(11.5 * var(--fs)); }
+.bp-vchips .tag.on { border-color: var(--gold); color: var(--gold-2); background: var(--gold-soft); }
+.bp-vn { font-size: calc(12 * var(--fs)); margin-top: 2px; }
+.bp-variants { display: flex; align-items: center; gap: 8px; margin-top: 8px; max-width: 100%; min-width: 0; }
+.bp-variants .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.bp-variants .seg button { white-space: nowrap; flex: none; }
+.bp-head > .bp-variants, .gd-bar .bp-variants { margin-top: 0; flex: 1 1 100%; }
+.bp-variants > span { white-space: nowrap; }
+.be-or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: calc(12 * var(--fs)); margin: 0 0 12px; }
+.be-or::before, .be-or::after { content: ''; flex: 1; height: 1px; background: var(--border); }
 .bp-portrait {
   width: var(--s); height: var(--s); flex: none; border-radius: 12px; display: grid; place-items: center; background-color: #11141a;
   border: 1px solid var(--border-strong); background-repeat: no-repeat; color: var(--muted);
@@ -1011,6 +1025,7 @@ html[lang=de] .gal-item.missing::after { content: "Bild wird noch synchronisiert
   .bp-card .bp-gems { grid-area: 3 / 1 / 4 / 3; margin: 8px 0 4px; }
   .bp-card .bp-fav { grid-area: 3 / 3; } .bp-card .bp-more { grid-area: 3 / 4; margin-left: -8px; }
   .bp-card-tags { display: flex; flex-wrap: wrap; gap: 6px; grid-area: 4 / 1 / 5 / 5; padding: 2px 0 4px; }
+  .bp-card .bp-vchips, .bp-card .bp-vn { grid-area: 5 / 1 / 6 / 5; margin: 2px 0 4px; }
   .ie-row { flex-direction: column; gap: 0; }
   .ie-row .ie-rar, .ie-row .ie-lv { flex: 1; }
 }

@@ -100,18 +100,19 @@ function guideBar(p) {
   const tabs = [['diff', L('Was fehlt noch', 'What’s missing')], ['build', L('Ausrüstung und Gems', 'Equipment and gems')], ['tree', L('Passivbaum', 'Passive tree')]];
   const src = g.meta?.src?.url ? g.meta.src : null, link = [g.meta?.link, src?.url].map(webLink).find(Boolean);
   return `<div class="gd-bar">
-    <div class="gd-name"><button data-action="guide-open" data-id="${g.id}" title="${L('Guide im Companion öffnen', 'Open the guide in the Companion')}">${portrait(g, 40)}<span><b>${esc(g.name)}</b><span class="muted small">${ascName(g)}${g.meta?.author ? ` · ${L('von', 'by')} ${esc(g.meta.author)}` : ''}</span></span>${icon('right')}</button></div>
+    <div class="gd-name"><button data-action="guide-open" data-id="${g.id}" title="${L('Guide im Companion öffnen', 'Open the guide in the Companion')}">${portrait(g, 40)}<span><b>${esc(g.name)}</b><span class="muted small">${variants(g).length > 1 ? '' : g.vn ? `${esc(g.vn)} · ` : ''}${ascName(g)}${g.meta?.author ? ` · ${L('von', 'by')} ${esc(g.meta.author)}` : ''}</span></span>${icon('right')}</button></div>
     <div class="seg">${tabs.map(([k, l]) => `<button class="${BUILDS.gv === k ? 'on' : ''}" data-action="guide-view" data-v="${k}">${l}</button>`).join('')}</div>
     <div class="gd-acts">${link ? `<a class="btn btn-sm" href="${esc(link)}" target="_blank" rel="noopener">${icon('external')}${L('Guide öffnen', 'Open guide')}</a>` : ''}
       ${src ? `<button class="btn btn-sm" data-action="build-refresh" data-id="${g.id}" title="${L('Zuletzt geprüft', 'Last checked')}: ${src.at ? fmtDate(src.at) : '–'}">${icon('refresh')}${L('Aktualisieren', 'Refresh')}</button>
         <label class="toggle bp-auto small" title="${L('Beim Öffnen von poe.ninja aktualisieren, höchstens alle 15 Min. Ausgeschaltet bleibt der Guide auf dem jetzigen Stand.', 'Refresh from poe.ninja when opened, at most every 15 min. Switched off, the guide stays as it is now.')}"><input type="checkbox" data-action="build-auto" data-id="${g.id}" ${src.auto === false ? '' : 'checked'}><span class="knob"></span>${L('Automatisch aktualisieren', 'Update automatically')}</label>`
     : `<button class="btn btn-sm" data-action="guide-update" data-id="${g.id}">${icon('refresh')}${L('Neue Version', 'New version')}</button>`}
-      <button class="btn btn-sm btn-ghost" data-action="guide-unlink">${icon('x')}${L('Anderer Guide', 'Change guide')}</button></div></div>`;
+      <button class="btn btn-sm btn-ghost" data-action="guide-unlink">${icon('x')}${L('Anderer Guide', 'Change guide')}</button></div>
+    ${variantSeg(g, 'guide-variant')}</div>`;
 }
 
 function guideChoice(p) {
   const list = D.trees.filter((t) => t.id !== p.id).sort(listOrder);
-  const group = (label, l) => (l.length ? `<optgroup label="${label}">${l.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</optgroup>` : '');
+  const group = (label, l) => (l.length ? `<optgroup label="${label}">${l.map((t) => `<option value="${t.id}">${esc(t.vg && variants(t).length > 1 ? `${t.name} – ${t.vn}` : t.name)}</option>`).join('')}</optgroup>` : '');
   return `<div class="empty bp-atlas-choice"><strong>${L('Noch kein Guide für diesen Build', 'No guide for this build yet')}</strong>
     ${L('Füge den Build hinzu, dem du folgst. Dann siehst du hier dein Ziel und was dir noch fehlt: Passivbaum, Gems und Ausrüstung. Bei Mobalytics: Guide öffnen, „Download Build File“ klicken und die Datei hier importieren.',
       'Add the build you are following. You then see your goal here and what you are still missing: passive tree, gems and equipment. On Mobalytics: open the guide, click “Download Build File” and import the file here.')}
@@ -210,6 +211,11 @@ Object.assign(ACTIONS, {
     BUILDS.tab = 'overview'; BUILDS.edit = null; BUILDS.slot = null; setView({ type: 'builds', id: a.dataset.id });
   },
   'guide-update': (a) => openImport({ replace: a.dataset.id }),
+  'guide-variant': (a) => {   // andere Variante desselben Guides als Ziel
+    const p = curBuild();
+    if (!p || p.guide === a.dataset.id) return;
+    p.guide = a.dataset.id; p.updated = now(); BUILDS.slot = null; persist(); renderBuilds();
+  },
   'guide-link': () => { const p = curBuild(); linkGuide(p, $('#gd-pick').value); persist(); renderBuilds(); },
   'guide-unlink': () => {
     const p = curBuild(), old = p.guide;
