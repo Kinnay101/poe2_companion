@@ -2,6 +2,12 @@
 
 <!-- Neue Versionen trägt tools/release.py hier oben ein (## X.Y.Z – JJJJ-MM-TT, darunter Punkte mit „- “). -->
 
+## 1.0.3 – 2026-12-19
+
+- Builds: "Open character" now opens the poe.ninja profile page instead of sometimes ending in "Not Found"
+- Builds: after "Refresh character" on poe.ninja, the build updates by itself as soon as you come back to the Companion
+- Fixed: refreshing a build from poe.ninja could still load the old state for a few minutes
+
 ## 1.0.2 – 2026-12-18
 
 - Guides: Mobalytics guides with several variants (e.g. lvl 65, lvl 75, lvl 90) become one guide - switch between the variants at the top of the guide and in the Guide tab of your build

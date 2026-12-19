@@ -98,7 +98,7 @@ function guideBar(p) {
   const g = guideOf(p);
   if (!g) return '';
   const tabs = [['diff', L('Was fehlt noch', 'What’s missing')], ['build', L('Ausrüstung und Gems', 'Equipment and gems')], ['tree', L('Passivbaum', 'Passive tree')]];
-  const src = g.meta?.src?.url ? g.meta.src : null, link = [g.meta?.link, src?.url].map(webLink).find(Boolean);
+  const src = g.meta?.src?.url ? g.meta.src : null, link = webLink(g.meta?.link) || (src ? ninjaPage(src.url) : '');
   return `<div class="gd-bar">
     <div class="gd-name"><button data-action="guide-open" data-id="${g.id}" title="${L('Guide im Companion öffnen', 'Open the guide in the Companion')}">${portrait(g, 40)}<span><b>${esc(g.name)}</b><span class="muted small">${variants(g).length > 1 ? '' : g.vn ? `${esc(g.vn)} · ` : ''}${ascName(g)}${g.meta?.author ? ` · ${L('von', 'by')} ${esc(g.meta.author)}` : ''}</span></span>${icon('right')}</button></div>
     <div class="seg">${tabs.map(([k, l]) => `<button class="${BUILDS.gv === k ? 'on' : ''}" data-action="guide-view" data-v="${k}">${l}</button>`).join('')}</div>

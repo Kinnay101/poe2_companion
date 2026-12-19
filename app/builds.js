@@ -219,6 +219,18 @@ function autoRefresh(p) {
   autoTried[p.id] = Date.now();
   runRefresh(p, true);
 }
+/** „Charakter öffnen“ geklickt: poe.ninja holt Charaktere nur ab und zu aus dem Spiel, sofort nur über „Refresh character“ auf der Profilseite
+ *  (angemeldet). Kommt man danach zurück, gleich neu laden statt erst nach AUTO_EVERY – auch mehrmals, NINJA_WAIT lang. */
+const NINJA_WAIT = 10 * 60e3;
+let ninjaVisit = null;   // {id, until, last}
+document.addEventListener('click', (ev) => { const a = ev.target.closest?.('a[data-ninja]'); if (a) ninjaVisit = { id: a.dataset.ninja, until: Date.now() + NINJA_WAIT, last: 0 }; }, true);
+window.addEventListener('focus', () => {
+  const v = ninjaVisit, p = v && Date.now() < v.until && view.type === 'builds' && D.trees.find((t) => t.id === v.id);
+  if (!p?.meta?.src?.url || view.id !== p.id) return;
+  if (refreshing || !TREE.nodes || Date.now() - v.last < 10e3) return;   // 10 s: so lange gilt ein Abruf auf dem Server
+  v.last = autoTried[p.id] = Date.now();
+  runRefresh(p, true);
+});
 window.addEventListener('focus', () => { if (view.type === 'builds' && view.id) autoShown(D.trees.find((t) => t.id === view.id)); });
 /** Im Reiter „Guide“ auch den Guide prüfen (nacheinander: nach jedem Abruf wird neu gezeichnet) */
 function autoShown(p) { autoRefresh(p); if (BUILDS.tab === 'guide') autoRefresh(guideOf(p)); }
@@ -466,11 +478,12 @@ function bindLogChar(p) {
 function ninjaBox(p) {
   const m = p.meta || {};
   return `${m.src?.url ? `<div class="bp-ninja">
-        <div><b>poe.ninja</b> <a href="${esc(/^https?:/.test(m.src.url) ? m.src.url : 'https://poe.ninja/poe2/builds')}" target="_blank" rel="noopener">${L('Charakter öffnen', 'Open character')}</a></div>
+        <div><b>poe.ninja</b> <a data-ninja="${p.id}" href="${esc(ninjaPage(m.src.url))}" target="_blank" rel="noopener">${L('Charakter öffnen', 'Open character')}</a></div>
         <div class="muted small">${L('Zuletzt geprüft', 'Last checked')}: ${m.src.at ? fmtDate(m.src.at) : '–'}</div>
         <div class="bp-ninja-row"><button class="btn btn-sm" data-action="build-refresh" data-id="${p.id}">${icon('refresh')}${L('Aktualisieren', 'Refresh')}</button>
           <label class="toggle bp-auto small"><input type="checkbox" data-action="build-auto" data-id="${p.id}" ${m.src.auto === false ? '' : 'checked'}><span class="knob"></span>${L('Automatisch beim Öffnen (höchstens alle 15 Min.)', 'Automatically when opened (at most every 15 min)')}</label></div>
         <p class="muted small">${L('Überschreibt Passivbaum, Gems, Ausrüstung und Werte mit dem Stand auf poe.ninja. Name, Notizen, Stichworte und Atlas bleiben.', 'Replaces passive tree, gems, equipment and stats with the poe.ninja state. Name, notes, tags and atlas stay.')}</p>
+        <p class="muted small">${L('poe.ninja holt den Charakter nur ab und zu aus dem Spiel. Sofort: „Charakter öffnen“, dort angemeldet „Refresh character“ klicken und hierher zurückkommen – der neue Stand wird dann von selbst geladen.', 'poe.ninja only fetches the character from the game now and then. Right away: “Open character”, click “Refresh character” there while logged in and come back here – the new state then loads by itself.')}</p>
         ${window.STATIC ? '' : `<div class="bp-ninja-row"><button class="btn btn-sm" data-action="build-pob" data-id="${p.id}">${icon('external')}${L('In Path of Building öffnen', 'Open in Path of Building')}</button></div>
         <p class="muted small">${L('Lädt diesen Charakter in Path of Building (PoE 2). Dort kannst du z. B. einen Ring einfügen und beim Darüberfahren sehen, wie sich Schaden, Leben und Widerstände ändern.', 'Loads this character into Path of Building (PoE 2). There you can e.g. paste a ring and hover it to see how damage, life and resistances change.')}</p>`}</div>` : ''}`;
 }

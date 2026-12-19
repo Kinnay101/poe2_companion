@@ -282,6 +282,12 @@ function ninjaLink(url) {
     || url.match(/^pob2:\/*poeninja\/+profile\/code\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)/i);
   return m ? `https://poe.ninja/poe2/builds/${m[2]}/character/${m[1]}/${m[3]}` : url;
 }
+/** Seite des Charakters zum Öffnen im Browser: immer die Profilseite (Live-Stand). Die Charakterseite unter /builds/ zeigt nur den letzten
+ *  Ladder-Schnappschuss und meldet „Not Found“, sobald der Charakter dort nicht (mehr) drin ist. Gespeichert bleibt die /builds/-Form. */
+function ninjaPage(url) {
+  const m = String(url || '').match(/^https?:\/\/(?:www\.)?poe\.ninja\/poe2\/builds\/([^/?#]+)\/character\/([^/?#]+)\/([^/?#]+)/i);
+  return m ? `https://poe.ninja/poe2/profile/${m[2]}/${m[1]}/character/${m[3]}` : webLink(url) || 'https://poe.ninja/poe2/builds';
+}
 /** Path of Building (PoE2) mit dem poe.ninja-Charakter eines Builds öffnen – nur PC (Server startet pob2://poeninja/…) */
 async function openInPoB(p) {
   const r = await fetch('api/pob/open', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: p.meta.src.url }) }).catch(() => null);

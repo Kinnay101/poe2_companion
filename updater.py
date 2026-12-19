@@ -82,7 +82,7 @@ class Updater:
         if top:
             try:  # Was ist neu: Commit-Text der Version ohne die erste Zeile (tools/release.py schreibt ihn)
                 msg = json.loads(self._get(f"{API}/repos/{version.REPO}/commits/{top['commit']['sha']}", 1024 * 1024))["commit"]["message"]
-                notes = msg.split("\n", 1)[1].strip() if "\n" in msg else ""
+                notes = re.sub(r"(?im)^co-authored-by:.*$", "", msg.split("\n", 1)[1]).strip() if "\n" in msg else ""
             except Exception:
                 pass
         self.state = {

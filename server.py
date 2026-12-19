@@ -554,7 +554,7 @@ def fetch_pob(url: str) -> str:
         live = ninja_profile_url(url)
         if live:
             try:
-                return _get_text(live)
+                return _get_text(f"{live}?t={int(time.time()) // 10}")   # sonst liefert Cloudflare noch minutenlang den alten Stand
             except urllib.error.HTTPError as e:
                 if e.code != 404:
                     raise
