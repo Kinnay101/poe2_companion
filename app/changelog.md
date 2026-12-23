@@ -2,6 +2,22 @@
 
 <!-- Neue Versionen trägt tools/release.py hier oben ein (## X.Y.Z – JJJJ-MM-TT, darunter Punkte mit „- “). -->
 
+## 1.0.4 – 2026-12-23
+
+- Stash value: new page that reads a stash tab with one key press in the game (F7) and shows what everything in it is worth
+- Stash value: tabs stay saved with their sub-tabs, so you can look at them without the game, and with an account also on your phone
+- Stash value: "All tabs" lists everything you own and lets you search for an item
+- Overlay: new page to show prices right in the game with a key press (F9) for Remnants, stash, inventory and Ritual, with settings and a preview (test version)
+- Stash search: new page that builds search texts for the in-game search field, for waystones, tablets, relics and gear
+- Crafting: new simple view - paste your item, pick the mods you want and get the steps with chance and cost. The old tools are under "Advanced"
+- Game patches: new page with the Path of Exile 2 patch notes, with search, topics and release dates
+- Overview: start all your programs for the game with one click
+- Atlas tree: the masters are now next to the tree, with their points arranged as in the game
+- Sidebar: drag categories to reorder them
+- Prices: refreshed every 10 minutes instead of 15
+- Fixed: the crafting planner calculated Greater and Perfect Chaos Orbs on jewels incorrectly
+- Fixed: the window could open outside the screen after it was minimised
+
 ## 1.0.3 – 2026-12-19
 
 - Builds: "Open character" now opens the poe.ninja profile page instead of sometimes ending in "Not Found"

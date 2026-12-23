@@ -1,0 +1,381 @@
+/**
+ * Finds the occupied cells of an open stash tab. PoE paints a flat navy
+ * background behind every item in a stash, whatever the tab type, and nowhere
+ * else in the stash panel: empty cells, the greyed-out placeholders of special
+ * tabs and the panel art all differ. So the items are the navy areas.
+ *
+ * An item's icon covers part of its navy background, often splitting it into
+ * pieces. Cells whose navy shows as one square give the cell size and the
+ * grid; the pieces of the other cells are snapped onto that grid.
+ * Adapted from portlek's MIT-licensed work (THIRD-PARTY-NOTICES.md).
+ */
+/** The stash panel, as fractions of the game height (the UI scales with
+ *  height and is anchored to the left edge): x from 0, y from the tab
+ *  headers to below the largest tab layout. */
+export const PANEL = { x0: 0, x1: 0.64, y0: 0.08, y1: 0.8 };
+/** Side of a plain stash cell, as a fraction of the game height (69 px at 1440p). */
+export const CELL = 69 / 1440;
+export function panelRect(width, height) {
+    const x = Math.round(PANEL.x0 * height);
+    const y = Math.round(PANEL.y0 * height);
+    return {
+        x,
+        y,
+        w: Math.min(width, Math.round(PANEL.x1 * height)) - x,
+        h: Math.min(height, Math.round(PANEL.y1 * height)) - y,
+    };
+}
+/** Right edge of the stash panel itself (the read area reaches a little past it). */
+export function stashRight(width, height) {
+    const r = panelRect(width, height);
+    return Math.min(width, Math.round(r.x + r.w - 0.03 * height));
+}
+/** The item background with default display settings: navy around (3, 4, 28),
+ *  blue well above red and green, all dark. */
+export const NAVY = { rg: 14, b0: 18, b1: 60, gap: 14 };
+export function isItemBg(r, g, b, n = NAVY) {
+    const rg = Math.max(r, g);
+    return b >= n.b0 && b <= n.b1 && rg <= n.rg && b - rg >= n.gap;
+}
+/** The default navy's centre: max(r, g) and blue. */
+export const NAVY_AT = { rg: 4, b: 28 };
+/**
+ * Item background ranges to try when the default finds nothing. HDR, a
+ * raised brightness or gamma, or a limited RGB range move the dark colours:
+ * the navy (3, 4, 28) can show as (22, 23, 45), outside the default range.
+ * The navy fills most of every item cell, so it is among the most common
+ * dark blue-grey shades in the panel, though rune icons and the greyed-out
+ * slots of special tabs can be more common: each of those shades gives a
+ * range around it, as wide as the default is around the default navy. The
+ * caller tells which one is the navy (see colors.ts).
+ */
+export function navyCandidates(img, area) {
+    // Counts by (max(r, g), b) of dark pixels with blue above a grey red-green,
+    // where the picture is flat: the navy is one flat colour, rune icons and
+    // greyed-out slots are textured.
+    const RG = 112;
+    const B = 160;
+    const D = 2;
+    const hist = new Uint32Array(RG * B);
+    const flat = (o, p) => Math.abs(img.data[o] - img.data[p]) <= 2 && Math.abs(img.data[o + 1] - img.data[p + 1]) <= 2 && Math.abs(img.data[o + 2] - img.data[p + 2]) <= 2;
+    for (let y = Math.max(D, area.y); y < Math.min(img.height - D, area.y + area.h); y++) {
+        for (let x = Math.max(D, area.x); x < Math.min(img.width - D, area.x + area.w); x++) {
+            const o = (y * img.width + x) * 4;
+            const r = img.data[o];
+            const g = img.data[o + 1];
+            const b = img.data[o + 2];
+            const rg = Math.max(r, g);
+            if (rg >= RG || b >= B || b - rg < 6 || Math.abs(r - g) > 10)
+                continue;
+            const row = img.width * 4 * D;
+            if (flat(o, o - 4 * D) && flat(o, o + 4 * D) && flat(o, o - row) && flat(o, o + row))
+                hist[rg * B + b]++;
+        }
+    }
+    // Counts summed over neighbourhoods (one shade spreads over a few values),
+    // and their centres.
+    const R = 3;
+    const peaks = [];
+    for (let rg = 0; rg < RG; rg++) {
+        for (let b = 0; b < B; b++) {
+            let n = 0;
+            let srg = 0;
+            let sb = 0;
+            for (let i = Math.max(0, rg - R); i <= Math.min(RG - 1, rg + R); i++) {
+                for (let j = Math.max(0, b - R); j <= Math.min(B - 1, b + R); j++) {
+                    const k = hist[i * B + j];
+                    n += k;
+                    srg += i * k;
+                    sb += j * k;
+                }
+            }
+            if (n)
+                peaks.push({ n, rg: srg / n, b: sb / n });
+        }
+    }
+    peaks.sort((p, q) => q.n - p.n);
+    // The strongest distinct shades, each with enough pixels for an item's
+    // background, other than the default navy (already tried).
+    const cell = CELL * img.height;
+    const shades = [];
+    for (const p of peaks) {
+        if (shades.length >= 6 || p.n < 0.05 * cell * cell)
+            break;
+        if (shades.some((q) => Math.abs(q.rg - p.rg) <= 2 * R && Math.abs(q.b - p.b) <= 2 * R))
+            continue;
+        shades.push(p);
+    }
+    return shades
+        .filter((p) => Math.abs(p.rg - NAVY_AT.rg) > 4 || Math.abs(p.b - NAVY_AT.b) > 4)
+        .map((p) => ({
+        rg: Math.round(p.rg + NAVY.rg - NAVY_AT.rg),
+        b0: Math.round(p.b + NAVY.b0 - NAVY_AT.b),
+        b1: Math.round(p.b + NAVY.b1 - NAVY_AT.b),
+        gap: Math.max(4, Math.round(p.b - p.rg - (NAVY_AT.b - NAVY_AT.rg - NAVY.gap))),
+    }));
+}
+/** The mean max(r, g) and blue of the item background pixels (on `navy`)
+ *  in `boxes`, or null when there are none. */
+export function navyCentre(img, boxes, navy = NAVY) {
+    let n = 0;
+    let rg = 0;
+    let blue = 0;
+    for (const box of boxes) {
+        for (let y = box.y; y < box.y + box.h; y++) {
+            for (let x = box.x; x < box.x + box.w; x++) {
+                const o = (y * img.width + x) * 4;
+                const r = img.data[o];
+                const g = img.data[o + 1];
+                const b = img.data[o + 2];
+                if (!isItemBg(r, g, b, navy))
+                    continue;
+                n++;
+                rg += Math.max(r, g);
+                blue += b;
+            }
+        }
+    }
+    return n ? { rg: rg / n, b: blue / n } : null;
+}
+/** 4-connected navy areas inside `area`. */
+export function blobs(img, area, navy = NAVY) {
+    const { x: ax, y: ay, w: W, h: H } = area;
+    const mask = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+            const o = ((ay + y) * img.width + ax + x) * 4;
+            if (isItemBg(img.data[o], img.data[o + 1], img.data[o + 2], navy))
+                mask[y * W + x] = 1;
+        }
+    }
+    const out = [];
+    const stack = [];
+    for (let start = 0; start < W * H; start++) {
+        if (mask[start] !== 1)
+            continue;
+        mask[start] = 2;
+        stack.push(start);
+        let x0 = W;
+        let y0 = H;
+        let x1 = -1;
+        let y1 = -1;
+        let n = 0;
+        while (stack.length) {
+            const p = stack.pop();
+            const x = p % W;
+            const y = (p - x) / W;
+            n++;
+            if (x < x0)
+                x0 = x;
+            if (x > x1)
+                x1 = x;
+            if (y < y0)
+                y0 = y;
+            if (y > y1)
+                y1 = y;
+            if (x > 0 && mask[p - 1] === 1)
+                (mask[p - 1] = 2), stack.push(p - 1);
+            if (x < W - 1 && mask[p + 1] === 1)
+                (mask[p + 1] = 2), stack.push(p + 1);
+            if (y > 0 && mask[p - W] === 1)
+                (mask[p - W] = 2), stack.push(p - W);
+            if (y < H - 1 && mask[p + W] === 1)
+                (mask[p + W] = 2), stack.push(p + W);
+        }
+        out.push({ x: ax + x0, y: ay + y0, w: x1 - x0 + 1, h: y1 - y0 + 1, n });
+    }
+    return out;
+}
+/** Whether navy shows in at least three corners of `b`. A cell's navy frames
+ *  its icon, so it reaches the corners; a navy area inside an icon (the dark
+ *  disc inside a rune's ring) is round and leaves them empty. */
+function framesIcon(img, b, n) {
+    const k = Math.max(2, Math.round(b.w * 0.08));
+    let corners = 0;
+    for (const [cx, cy] of [
+        [b.x, b.y],
+        [b.x + b.w - k, b.y],
+        [b.x, b.y + b.h - k],
+        [b.x + b.w - k, b.y + b.h - k],
+    ]) {
+        let navy = false;
+        for (let y = cy; y < cy + k && !navy; y++) {
+            for (let x = cx; x < cx + k && !navy; x++) {
+                const o = (y * img.width + x) * 4;
+                navy = isItemBg(img.data[o], img.data[o + 1], img.data[o + 2], n);
+            }
+        }
+        if (navy)
+            corners++;
+    }
+    return corners >= 3;
+}
+function median(v) {
+    const s = [...v].sort((a, b) => a - b);
+    return s[Math.floor(s.length / 2)];
+}
+/** Distinct values of `v`, values within `tol` of each other merged (their mean). */
+function cluster(v, tol) {
+    const s = [...v].sort((a, b) => a - b);
+    const out = [];
+    for (const x of s) {
+        const last = out[out.length - 1];
+        if (last && x - last[last.length - 1] <= tol)
+            last.push(x);
+        else
+            out.push([x]);
+    }
+    return out.map((g) => Math.round(g.reduce((a, b) => a + b, 0) / g.length));
+}
+/** Smallest gap between neighbouring lattice values at least `min` apart. */
+function pitch(lattice, min, fallback) {
+    let best = Infinity;
+    for (let i = 1; i < lattice.length; i++) {
+        const d = lattice[i] - lattice[i - 1];
+        if (d >= min && d < best)
+            best = d;
+    }
+    return best < 2.2 * min ? best : fallback;
+}
+/** Lattice start that holds the span [a, a + len] in a cell of `size`, trying
+ *  known lattice values first, then values up to two pitches away from them.
+ *  Some special-tab slots (the gold-framed ones) are a little larger than the
+ *  plain cells, so the span may reach somewhat past the cell. */
+function snap(a, len, lattice, step, size) {
+    const fits = (c) => c <= a + 4 && a + len <= c + size * 1.12 + 4;
+    for (const c of lattice)
+        if (fits(c))
+            return c;
+    for (let k = 1; k <= 2; k++) {
+        for (const c of lattice) {
+            if (fits(c - k * step))
+                return c - k * step;
+            if (fits(c + k * step))
+                return c + k * step;
+        }
+    }
+    return null;
+}
+/** The grid row (its lattice start) whose span holds `center`, of the rows
+ *  where a whole cell showed: an extrapolated row could cut through the cells
+ *  of a tab section with its own offset. */
+function rowOf(center, rows, size) {
+    // Rows of sections side by side can overlap: the one centred nearest.
+    let best = null;
+    for (const c of rows) {
+        if (c - 3 > center || center > c + size + 3)
+            continue;
+        if (best === null || Math.abs(center - c - size / 2) < Math.abs(center - best - size / 2))
+            best = c;
+    }
+    return best;
+}
+function overlap(a, b) {
+    const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    return w > 0 && h > 0 ? (w * h) / Math.min(a.w * a.h, b.w * b.h) : 0;
+}
+function contains(outer, inner) {
+    return inner.x >= outer.x - 1 && inner.y >= outer.y - 1 && inner.x + inner.w <= outer.x + outer.w + 1 && inner.y + inner.h <= outer.y + outer.h + 1;
+}
+/** The items in the stash panel of `img` (a full game frame), on the item
+ *  background range `navy`. */
+export function findItems(img, area = panelRect(img.width, img.height), navy = NAVY) {
+    const all = blobs(img, area, navy);
+    // A cell whose navy shows as one piece: a solid-ish square.
+    const minSide = Math.max(16, 0.018 * img.height);
+    const squares = all.filter((b) => b.w >= minSide && Math.abs(b.w - b.h) <= 3 && b.n >= 0.25 * b.w * b.h && framesIcon(img, b, navy));
+    // With no such square (a tab holding one item whose icon splits its navy),
+    // the cell size follows from the game height.
+    const size = squares.length ? median(squares.map((b) => b.w)) : Math.round(CELL * img.height);
+    // Whole items: about one cell, or a multiple of it for larger items.
+    const items = all
+        .filter((b) => b.w >= 0.85 * size && b.h >= 0.85 * size && b.n >= 0.15 * b.w * b.h)
+        .map(({ x, y, w, h }) => ({ x, y, w, h }));
+    const singles = items.filter((b) => Math.abs(b.w - size) <= 3 && Math.abs(b.h - size) <= 3);
+    const xs = cluster(singles.map((b) => b.x), 3);
+    const ys = cluster(singles.map((b) => b.y), 3);
+    const stepX = pitch(xs, size * 0.95, size + 2);
+    const stepY = pitch(ys, size * 0.95, size + 2);
+    // Pieces of cells whose icon split the navy. Group the pieces that fit in
+    // one cell, then snap each group onto the grid; a group off the grid (a tab
+    // section with its own offset) is kept when it spans most of a cell.
+    const minPiece = Math.max(40, size * size * 0.02);
+    // Smaller ones only complete a group: a wide icon in a gold-framed slot can
+    // leave one large piece on a side and slivers at the other corners.
+    const minSliver = Math.max(20, size * size * 0.01);
+    const pieces = all
+        .filter((b) => b.n >= minSliver && b.w <= size + 3 && b.h <= size + 3 && !items.some((it) => contains(it, b)))
+        .sort((a, b) => b.n - a.n);
+    // A piece belongs to the grid row its centre lies in. A glowing icon (a
+    // Greater rune) leaves navy only in the corners of its cell: the bottom
+    // pieces of one cell and the top pieces of the cell below would fit in one
+    // cell's span too. (Columns are no help: tab sections side by side and one
+    // above the other have their own column offsets.) Within a row, or among
+    // the pieces in no known row, the pieces that fit in one cell are grouped.
+    const rows = new Map();
+    for (const p of pieces) {
+        const row = rowOf(p.y + p.h / 2, ys, size);
+        rows.set(row, [...(rows.get(row) ?? []), p]);
+    }
+    // Pieces of one cell can also fit in a cell's span with a piece of the
+    // cell beside it (the right pieces of one with the left strip of the next).
+    // A cell's pieces together span about the whole cell: a piece joins the
+    // group it makes the most cell-like.
+    const groups = [];
+    for (const row of rows.values()) {
+        const inRow = [];
+        for (const p of row) {
+            let g = null;
+            let best = Infinity;
+            for (const q of inRow) {
+                const w = Math.max(q.x + q.w, p.x + p.w) - Math.min(q.x, p.x);
+                const h = Math.max(q.y + q.h, p.y + p.h) - Math.min(q.y, p.y);
+                if (w > size + 3 || h > size + 3)
+                    continue;
+                const off = Math.abs(size - w) + Math.abs(size - h);
+                if (off < best) {
+                    best = off;
+                    g = q;
+                }
+            }
+            if (g) {
+                const x1 = Math.max(g.x + g.w, p.x + p.w);
+                const y1 = Math.max(g.y + g.h, p.y + p.h);
+                g.x = Math.min(g.x, p.x);
+                g.y = Math.min(g.y, p.y);
+                g.w = x1 - g.x;
+                g.h = y1 - g.y;
+            }
+            else if (p.n >= minPiece)
+                inRow.push({ x: p.x, y: p.y, w: p.w, h: p.h });
+        }
+        groups.push(...inRow);
+    }
+    for (const g of groups) {
+        const cx = snap(g.x, g.w, xs, stepX, size);
+        const cy = snap(g.y, g.h, ys, stepY, size);
+        let cell = null;
+        if (cx !== null && cy !== null) {
+            // A group spanning a whole cell's height shows where the cell is: a
+            // row extrapolated with another tab section's pitch can be several
+            // pixels off it, and a box reaching above the cell puts its stack size
+            // too low to be read. (Not across: gold-framed slots are wider than
+            // their navy, and the lattice places them.)
+            const x = Math.round(cx);
+            const y = !ys.includes(cy) && Math.abs(g.h - size) <= 3 && Math.abs(cy - g.y) > 3 ? g.y : Math.round(cy);
+            cell = { x, y, w: Math.max(size, g.x + g.w - x), h: Math.max(size, g.y + g.h - y) };
+        }
+        else if (g.w >= 0.75 * size && g.h >= 0.75 * size) {
+            // Pieces reach the cell edges where the icon leaves navy showing: trust
+            // an edge the group reaches, else centre the cell on the group.
+            const x = g.w >= size - 3 ? g.x : Math.round(g.x + g.w / 2 - size / 2);
+            const y = g.h >= size - 3 ? g.y : Math.round(g.y + g.h / 2 - size / 2);
+            cell = { x, y, w: size, h: size };
+        }
+        if (cell && !items.some((it) => overlap(it, cell) > 0.5))
+            items.push(cell);
+    }
+    items.sort((a, b) => a.y - b.y || a.x - b.x);
+    return { items, cell: size, navy };
+}

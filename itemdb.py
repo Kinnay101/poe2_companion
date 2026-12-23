@@ -21,7 +21,7 @@ from pathlib import Path
 BASE_URL = "https://repoe-fork.github.io/poe2/"
 HEADERS = {"User-Agent": "PoE2-Companion/1.0 (private tool)"}
 TTL = 24 * 3600
-VERSION = 13   # erhöhen, wenn sich items.json ändert
+VERSION = 14   # erhöhen, wenn sich items.json ändert
 ART_PATH = re.compile(r"^Art/2D(Items|Art/SkillIcons)/[A-Za-z0-9_/\-]+$")
 
 # Item-Klassen, die man ausrüsten kann (inkl. Fläschchen/Talismane) – Rest (Währung, Quest, Heist …) bleibt draußen
@@ -312,6 +312,7 @@ class ItemDB:
     def __init__(self, cache_dir: Path):
         self.dir = cache_dir
         self.file = cache_dir / "items.json"
+        self.names_file = cache_dir / "names-art.json"
         self.art_dir = cache_dir.parent / "item-art"
 
     def data(self, refresh=False) -> bytes:
@@ -330,6 +331,13 @@ class ItemDB:
                         raise   # ohne alte Liste geht es nicht
                     # offline: alte Liste weiter benutzen, beim nächsten Mal wieder versuchen
             return self.file.read_bytes()
+
+    def names_art(self) -> bytes:
+        """{Name: Bild} aller Items, die man stapeln oder handeln kann (Währung, Runen, Omen, Gems …) – für die Stash-Bewertung."""
+        self.data()
+        if not self.names_file.exists():
+            self.data(refresh=True)
+        return self.names_file.read_bytes()
 
     def _update(self):
         self.dir.mkdir(parents=True, exist_ok=True)   # vor allem anderen: die Teil-Caches (Gems, Trade, Währung) schreiben auch hierhin
@@ -378,6 +386,11 @@ class ItemDB:
             pass   # ohne Beschreibungen – Namen und Bilder reichen zur Not
         out = {"v": VERSION, "checked": time.time(), "game": version, "bases": bases, "uniques": uniques, "gems": gems, "runes": runes, "trade": trade,
                "info": item_info(bases_raw, self._currency())}
+        names = {b["name"]: _art(b.get("visual_identity")) for b in bases_raw.values()
+                 if b.get("name") and b.get("item_class") not in EQUIP and b.get("item_class") not in ("Active Skill Gem", "Meta Skill Gem", "HiddenItem")}
+        tmp = self.names_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps({n: a for n, a in names.items() if ART_PATH.match(a)}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(self.names_file)
         tmp = self.file.with_suffix(".tmp")
         tmp.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         tmp.replace(self.file)

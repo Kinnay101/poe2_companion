@@ -288,7 +288,7 @@ function editBuild(p) {
 }
 
 /** Liga je Spielversion (= Baum-Linie). Neue Liga: hier eintragen; bis dahin steht für die laufende Version der Name von poe.ninja da */
-const LEAGUES = { '0.4': 'Fate of the Vaal', '0.5': 'Runes of Aldur', '1.0': 'Conquerors of Wraeclast' };
+const LEAGUES = { '0.2': 'Dawn of the Hunt', '0.3': 'Rise of the Abyssal', '0.4': 'Fate of the Vaal', '0.5': 'Runes of Aldur', '1.0': 'Conquerors of Wraeclast' };
 const leagueName = (line) => { const n = LEAGUES[line] || (line === TREE.current && autoLeague()) || ''; return n ? `${n} (${line})` : line; };
 function buildList() {
   const q = BUILDS.filter.trim().toLowerCase(), guides = BUILDS.kind === 'guide';

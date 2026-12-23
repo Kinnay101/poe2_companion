@@ -35,16 +35,17 @@ async function loadLeagues() {
   if (MARKET.type !== FAV && !j.types.some((t) => t.type === MARKET.type)) MARKET.type = 'Currency';
 }
 
+const PRICES_FOR = 10 * 60 * 1000;   // danach neu holen; so lange gelten die Antworten laut poe.ninja selbst
 async function loadPrices(type, force = false, league = null) {
   await loadLeagues();
   league ||= marketLeague();
   const key = `${league}|${type}`;
   const hit = MARKET.cache[key];
-  if (hit && !force && Date.now() - hit.at < 15 * 60 * 1000) return hit.data;
+  if (hit && !force && Date.now() - hit.at < PRICES_FOR) return hit.data;
   const r = await fetch(`api/market?league=${encodeURIComponent(league)}&type=${type}`);
   const j = await r.json();
   if (!r.ok) throw new Error(j.error);
-  MARKET.cache[key] = { at: Date.now(), data: j };
+  MARKET.cache[key] = { at: Math.min(Date.now(), (j.fetched || Infinity) * 1000), data: j };   // Alter zählt ab dem Abruf bei poe.ninja
   return j;
 }
 

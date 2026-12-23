@@ -54,10 +54,15 @@ Builds, atlas plans and crafting flows can be shared with friends as codes (`POE
 ## What the app connects to
 
 Only public data, without any personal information: poe.ninja (prices), poe2db.tw (crafting mods,
-atlas details), RePoE (item data and images), GitHub (official skill tree export, app updates) and
+atlas details, the game's patch notes), RePoE (item data and images), GitHub (official skill tree export, app updates) and
 YouTube (video titles for saved links). With an account: Supabase (stores your synced data and
 images, only for you). Feedback you send from the **Feedback** page also goes there: your text, the optional name,
 app version, the page you came from and the window size.
+
+The **Stash value** page has two keys, both off until you switch them on. One press takes one picture of the game window and reads it
+on your PC. One key keeps the part with the stash tab, so you can look at your tabs later (with an account also in your account).
+The other key only shows the prices in the game and keeps nothing (set up on the **Overlay** page). Nothing is sent to the game. The recognition comes from
+[AffixSmith](https://github.com/ThirstyFishX/affixsmith) (MIT, see `app/stashscan/LICENSE.txt`).
 
 ## Uninstall
 

@@ -12,7 +12,7 @@ from pathlib import Path
 BASE = "https://poe.ninja/poe2/api"
 IMAGE_BASE = "https://web.poecdn.com"
 HEADERS = {"User-Agent": "PoE2-Companion/1.0 (private tool)", "Accept": "application/json"}
-PRICE_TTL = 15 * 60
+PRICE_TTL = 10 * 60          # so lange dürfen die Antworten laut poe.ninja (max-age=600) weiterverwendet werden
 LEAGUE_TTL = 60 * 60
 
 TYPES_TTL = 24 * 3600
@@ -132,7 +132,10 @@ def prices(league: str, kind: str):
     if kind not in {t["type"] for t in types()}:
         raise ValueError("unknown category")
     q = urllib.parse.urlencode({"league": league, "type": kind})
-    data = _get(f"{BASE}/economy/exchange/current/overview?{q}", PRICE_TTL)
+    url = f"{BASE}/economy/exchange/current/overview?{q}"
+    data = _get(url, PRICE_TTL)
+    with _lock:
+        fetched = _cache[url][0]                            # wann wirklich geholt, nicht wann beantwortet
     meta = {i["id"]: i for i in data.get("items", [])}
     meta.update({i["id"]: i for i in data.get("core", {}).get("items", [])})
     items = []
@@ -151,7 +154,7 @@ def prices(league: str, kind: str):
         })
     core = data.get("core", {})
     return {"league": league, "type": kind, "items": items, "rates": core.get("rates", {}),
-            "primary": core.get("primary"), "fetched": int(time.time())}
+            "primary": core.get("primary"), "fetched": int(fetched)}
 
 
 class NoHistory(Exception):

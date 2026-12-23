@@ -22,6 +22,8 @@ sys.path.insert(0, str(ROOT))
 from atlastree import AtlasTree  # noqa: E402
 from craftdb import PAGES, CraftDB  # noqa: E402
 from itemdb import ItemDB  # noqa: E402
+from patchnotes import PatchNotes  # noqa: E402
+from searchdb import SearchDB  # noqa: E402
 from skilltree import SkillTree, line_of, versions  # noqa: E402
 import market  # noqa: E402
 import version  # noqa: E402
@@ -73,6 +75,13 @@ def main():
 
     # Items und Gems
     (st / "items.json").write_bytes(ItemDB(cache / "items").data())
+
+    (st / "search.json").write_bytes(SearchDB(cache / "items").data())   # Stash-Suche: Waystones, Tablets, Relikte
+
+    try:
+        (st / "patchnotes.json").write_bytes(PatchNotes(cache).data())   # Patch Notes des Spiels
+    except Exception as e:   # deshalb soll nicht die ganze Handy-Version ausfallen
+        print("Patch Notes fehlen:", e)
 
     # Atlas + alle Bilder (von poe2db, deren Server erlaubt keine Abrufe von fremden Seiten → hier mitliefern)
     atlas = AtlasTree(cache / "atlas")

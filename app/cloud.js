@@ -168,7 +168,7 @@ const CLOUD = (() => {
     for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822519); }
     return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + s.length.toString(36);
   }
-  const empty = (d) => !d || !['entries', 'trees', 'atlas', 'todos', 'crafts'].some((k) => d[k]?.some((x) => k !== 'entries' || !isStarter(x)));
+  const empty = (d) => !d || !['entries', 'trees', 'atlas', 'todos', 'crafts', 'searches', 'stash'].some((k) => d[k]?.some((x) => k !== 'entries' || !isStarter(x)));
 
   /* -------------------------------------------------------- Bilder */
   const imgUrl = (file) => session ? `${BASE}/storage/v1/object/public/companion/${session.user.id}/${encodeURIComponent(file)}` : '';
@@ -190,13 +190,22 @@ const CLOUD = (() => {
   async function uploadLocalImages() {
     const key = `poe2c.up.${session.user.id}`;
     const done = new Set(JSON.parse(localStorage.getItem(key) || '[]'));
-    const files = [...new Set(D.entries.flatMap((e) => e.images.map((i) => i.file)))].filter((f) => !done.has(f));
+    const files = [...new Set([...D.entries.flatMap((e) => e.images.map((i) => i.file)), ...D.stash.map((t) => t.img)])].filter((f) => f && !done.has(f));
     for (const f of files) {
       const r = await fetch('images/' + encodeURIComponent(f));
       if (r.ok) await putImage(f, await r.blob(), r.headers.get('Content-Type'));
       if (r.ok || r.status === 404) done.add(f);   // 404 = liegt nur im Konto (z. B. vom Handy)
       localStorage.setItem(key, JSON.stringify([...done]));
     }
+    // Bilder von Stash-Tabs werden bei jedem Lesen ersetzt: alte einen Tag später aus dem Konto löschen
+    const skey = `poe2c.upstash.${session.user.id}`, seen = JSON.parse(localStorage.getItem(skey) || '{}');
+    for (const t of D.stash) if (t.img) seen[t.img] = Date.now();
+    for (const [f, at] of Object.entries(seen)) {
+      if (Date.now() - at < 86400000) continue;
+      try { await req(`/storage/v1/object/companion/${session.user.id}/${encodeURIComponent(f)}`, { method: 'DELETE' }); } catch (e) { if (!e.status) continue; /* keine Verbindung: später; sonst war es schon weg */ }
+      delete seen[f]; done.delete(f);
+    }
+    localStorage.setItem(skey, JSON.stringify(seen)); localStorage.setItem(key, JSON.stringify([...done]));
   }
 
   /* -------------------------------------------------------- Abgleich am PC */

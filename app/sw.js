@@ -1,9 +1,11 @@
 /* PoE2 Companion – Service Worker der Handy-/Web-Version (nur auf GitHub Pages registriert, siehe static.js).
    App-Dateien und Spieldaten: erst Netz (immer der neueste Stand), offline oder bei schwachem Netz aus dem Zwischenspeicher.
-   Bilder (Baum, Atlas, Items von RePoE): einmal laden, dann aus dem Zwischenspeicher. Konto-Anfragen (Supabase) nie. */
+   Bilder (Baum, Atlas, Items von RePoE): einmal laden, dann aus dem Zwischenspeicher. Konto-Anfragen (Supabase) nie –
+   außer den Bildern der Stash-Tabs (stashvalue.js lädt sie mit crossorigin), damit man sie auch offline ansehen kann. */
 const CACHE = 'poe2c-1';   // bleibt gleich: ein neuer Name würde alle gemerkten Bilder löschen
+const STASH = 'poe2c-stash';
 const WAIT_PAGE = 3000, WAIT_FILE = 8000;   // so lange gilt „erst Netz“, dann der Zwischenspeicher
-const DATA = ['version', 'tree', 'tree-versions', 'items', 'atlas', 'atlas-versions', 'market_types', 'craft/index'].map((n) => `static/${n}.json`);
+const DATA = ['version', 'tree', 'tree-versions', 'items', 'atlas', 'atlas-versions', 'market_types', 'search', 'craft/index'].map((n) => `static/${n}.json`);
 
 // Im Zwischenspeicher ohne „?v=…“ (die Nummer hängt tools/build_static.py an, damit der Browser nach einem Update keine alten Skripte nimmt)
 const keyOf = (url) => { const u = new URL(url, location.href); return u.origin + u.pathname; };
@@ -26,7 +28,7 @@ self.addEventListener('install', (e) => {
   })().catch(() => { /* schwaches Netz: dann füllt sich der Zwischenspeicher beim Benutzen */ }));
 });
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
-  for (const k of await caches.keys()) if (k !== CACHE) await caches.delete(k);
+  for (const k of await caches.keys()) if (k !== CACHE && k !== STASH) await caches.delete(k);
   const c = await caches.open(CACHE);
   for (const r of await c.keys()) if (/\?v=/.test(r.url)) await c.delete(r);   // Reste des ersten Service Workers (1.0.0)
   await self.clients.claim();
@@ -60,6 +62,16 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const u = new URL(req.url), same = u.origin === location.origin;
   const art = (same && /\/(tree-assets|atlas-art)\//.test(u.pathname)) || u.hostname === 'repoe-fork.github.io';
+  if (!same && req.mode === 'cors' && req.destination === 'image' && u.pathname.includes('/object/public/companion/')) {
+    e.respondWith(caches.open(STASH).then(async (c) => {
+      const hit = await c.match(req.url);
+      if (hit) return hit;
+      const r = await fetch(req);
+      if (r.ok) { await c.put(req.url, r.clone()); for (const k of (await c.keys()).slice(0, -80)) await c.delete(k); }   // höchstens die letzten 80
+      return r;
+    }));
+    return;
+  }
   if (!same && !art) return;
   if (art) {
     e.respondWith(caches.open(CACHE).then(async (c) => {

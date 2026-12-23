@@ -2,6 +2,7 @@
 
 /* ================================================================ Icons */
 const ICONS = {
+  layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   hammer: '<path d="m15 12-8.4 8.4a2 2 0 0 1-2.8-2.8L12.2 9.2"/><path d="M17.6 6.4 20 8.8l-3.6 3.6-6-6L14 3l1.2 1.2"/>',
@@ -165,7 +166,7 @@ let view = history.state?.view || { type: 'home' };
 localStorage.removeItem('poe2c.view');   // früher gemerkt – wird nicht mehr benutzt
 let query = '';
 let tagFilter = [];   // gewählte Tags (alle müssen passen)
-let quickDrag = null;   // laufendes Verschieben (Schnellzugriff, Build-Liste)
+let quickDrag = null;   // laufendes Verschieben (Schnellzugriff, Build-Liste, Kategorien)
 let tagsOpen = false;   // Tag-Leiste ausgeklappt
 
 function defaultData() {
@@ -193,6 +194,8 @@ function normalize(d) {
   d.trees = Array.isArray(d.trees) ? d.trees : [];
   d.atlas = Array.isArray(d.atlas) ? d.atlas : [];
   d.crafts = Array.isArray(d.crafts) ? d.crafts : [];
+  d.searches = Array.isArray(d.searches) ? d.searches : [];
+  d.stash = Array.isArray(d.stash) ? d.stash : [];
   for (const e of d.entries) { e.links ||= []; e.tags ||= []; e.notes ||= ''; e.images ||= []; }
   return d;
 }
@@ -557,6 +560,7 @@ function renderShell() {
 }
 
 function renderSidebar() {
+  if (quickDrag) { quickDrag.stale = true; return; }   // beim Ziehen nichts neu zeichnen (auch log.js/cloud.js rufen das auf)
   const openTodos = D.todos.filter((t) => !t.done).length;
   const pinned = D.entries.filter((e) => e.pinned).length;
   const nav = (type, label, ic, count, id) => {
@@ -582,16 +586,20 @@ function renderSidebar() {
     ${nav('tree', 'Skill Tree', 'tree')}
     ${nav('atlas', L('Atlas-Baum', 'Atlas tree'), 'map')}
     ${nav('craft', 'Crafting', 'hammer')}
+    ${nav('stash', L('Stash-Suche', 'Stash search'), 'search')}
+    ${nav('stashval', L('Stash-Wert', 'Stash value'), 'target', D.stash.length || '')}
+    ${window.STATIC ? '' : nav('overlay', 'Overlay', 'layers')}
+    ${nav('patches', L('Spiel-Patches', 'Game patches'), 'note')}
     <div class="nav-label">${L('Kategorien', 'Categories')}
       <button class="mini-btn" data-action="new-cat" title="${L('Neue Kategorie', 'New category')}">${icon('plus')}</button></div>
-    ${D.categories.map((c) => {
+    <div data-drag="cats">${D.categories.map((c) => {
       const active = !query && view.type === 'cat' && view.id === c.id;
       const n = D.entries.filter((e) => e.categoryId === c.id).length;
       return `<button class="nav-item ${active ? 'active' : ''}" ${active ? 'aria-current="page"' : ''} data-action="nav" data-type="cat" data-id="${c.id}" style="--c:${c.color}">
         <span class="dot"></span><span>${esc(c.name)}</span>
         <span class="edit-cat" data-action="edit-cat" data-id="${c.id}" title="${L('Kategorie bearbeiten', 'Edit category')}">${icon('edit')}</span>
         <span class="count">${n}</span></button>`;
-    }).join('')}
+    }).join('')}</div>
     </div>
     <div class="sidebar-foot">
       <button class="nav-item ${!query && view.type === 'feedback' ? 'active' : ''}" data-action="fb-open">${icon('message')}<span>Feedback</span>${PAGES.feedback?.badge?.() ? `<span class="count">${PAGES.feedback.badge()}</span>` : ''}</button>
@@ -1424,7 +1432,8 @@ function openUrl(url) { openExternal(effectiveUrl(url)); }
     const max = !full && window.outerWidth >= screen.availWidth - 2 && window.outerHeight >= screen.availHeight - 2;
     const d = { mode: full ? 'full' : max ? 'max' : 'normal', w: window.outerWidth, h: window.outerHeight, x: window.screenX, y: window.screenY };
     const key = JSON.stringify(d);
-    if (key === last || !d.w || !d.h) return;
+    // Minimiert meldet Windows -32000 und 160 × 28 – so gemerkt, läge das Fenster beim nächsten Start neben dem Bildschirm
+    if (key === last || document.hidden || d.x <= -20000 || d.y <= -20000 || d.w < 300 || d.h < 200) return;
     last = key;
     fetch('api/window', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: key }).catch(() => {});
   };
@@ -1549,7 +1558,7 @@ addEventListener('resize', () => { if (!SIDE_OVER.matches && $('.main').inert) s
   let x0 = null, y0 = 0;
   for (const id of ['#sidebar', '#side-scrim']) {
     $(id).addEventListener('touchstart', (ev) => { x0 = ev.touches.length === 1 ? ev.touches[0].clientX : null; y0 = ev.touches[0].clientY; }, { passive: true });
-    $(id).addEventListener('touchend', (ev) => { const t = ev.changedTouches[0]; if (x0 != null && x0 - t.clientX > 50 && Math.abs(t.clientY - y0) < 50) sideOpen(false); x0 = null; });
+    $(id).addEventListener('touchend', (ev) => { const t = ev.changedTouches[0]; if (x0 != null && x0 - t.clientX > 50 && Math.abs(t.clientY - y0) < 50 && !quickDrag && Date.now() - quickEnd > 300) sideOpen(false); x0 = null; });
   }
 }
 
@@ -1637,6 +1646,7 @@ document.addEventListener('focusout', (ev) => {
 let quickEnd = 0;
 const DRAG_SAVE = {
   quick: (ids) => { D.settings.quick = ids; },
+  cats: (ids) => { const at = (c) => { const i = ids.indexOf(c.id); return i < 0 ? ids.length : i; }; D.categories = [...D.categories].sort((a, b) => at(a) - at(b)); },
   todos: (ids) => {   // die Liste zeigt evtl. nur einen Teil (offene, die ersten 8): nur deren Plätze neu belegen
     const by = new Map(D.todos.map((t) => [t.id, t])), show = new Set(ids), next = ids.map((id) => by.get(id)).filter(Boolean);
     D.todos = D.todos.map((t) => (show.has(t.id) ? next.shift() : t));
@@ -1650,7 +1660,7 @@ function quickStart(d) {
   d.tile.classList.add('dragging'); document.body.classList.add('tile-drag');
   getSelection()?.removeAllRanges();
   quickMove(d);
-  const box = $('#content');   // am Rand weiterscrollen
+  const box = d.grid.closest('.side-scroll') || $('#content');   // am Rand weiterscrollen
   const tick = () => {
     if (quickDrag !== d) return;
     const r = box.getBoundingClientRect(), zone = 56;

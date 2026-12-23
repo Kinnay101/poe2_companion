@@ -32,10 +32,16 @@ import datacheck
 from itemdb import ItemDB
 from atlastree import AtlasTree, LINE as ATLAS_LINE
 from craftdb import CraftDB
+from patchnotes import PatchNotes
+from searchdb import SearchDB
 import market
 from logwatch import LogWatcher
+from programs import Programs
+from remnants import Remnants
 from skilltree import LINE, SkillTree, line_of, versions as tree_versions
+from stashshot import StashShot
 from updater import Updater
+from winocr import Reader
 
 ROOT = Path(__file__).resolve().parent
 APP_DIR = ROOT / "app"
@@ -60,6 +66,7 @@ BACKUPS_TO_KEEP = 14
 _last_request = time.time()
 _write_lock = threading.Lock()
 LOG = None  # LogWatcher, wird in main() gestartet
+SHOT = None  # StashShot (Stash-Bewertung), wird in main() gestartet
 TREE = SkillTree(ROOT / "cache" / "tree")
 TREE_LINES = {}   # ältere Baum-Linien (z. B. "0.5") für Builds aus früheren Ligen → cache/tree-<linie>/
 
@@ -102,7 +109,12 @@ def atlas_for(line: str):
         ATLAS_LINES[line] = AtlasTree(ROOT / "cache" / f"atlas-{line}", line=line, versions_file=ATLAS.versions_file)
     return ATLAS_LINES[line]
 CRAFT = CraftDB(ROOT / "cache" / "craft")
+SEARCH = SearchDB(ROOT / "cache" / "items")
+PATCHES = PatchNotes(ROOT / "cache")  # Patch Notes des Spiels
+REMNANTS = Remnants(ROOT / "cache" / "items")
+READER = Reader()  # Texterkennung von Windows (Remnant-Belohnungen)
 UPDATER = Updater(ROOT)
+PROGRAMS = Programs(DATA_DIR, ROOT / "cache" / "program-icons")
 ThreadingHTTPServer.request_queue_size = 64   # Standard 5: bei vielen Bildern auf einmal lehnt Windows sonst Verbindungen ab
 SERVER = None  # ThreadingHTTPServer, für den Neustart nach einem Update
 
@@ -194,6 +206,9 @@ def youtube_title(url: str):
 # --------------------------------------------------------------- Server ----
 
 class Handler(SimpleHTTPRequestHandler):
+    # .js immer als JavaScript ausliefern (Windows hat dafür manchmal „text/plain“ eingetragen, dann starten Module nicht)
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript"}
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(APP_DIR), **kwargs)
 
@@ -240,6 +255,41 @@ class Handler(SimpleHTTPRequestHandler):
             return self._send_image(path.path[len("/images/"):])
         query = urllib.parse.parse_qs(path.query)
         arg = lambda k, d="": query.get(k, [d])[0]
+        if path.path == "/api/programs":
+            return self._json(200, PROGRAMS.status())
+        if path.path == "/api/stash":
+            return self._json(200, SHOT.status())
+        if path.path == "/api/stash/wait":
+            since = arg("since")
+            return self._json(200, SHOT.wait(int(since) if since.isdigit() else 0))
+        if path.path == "/api/stash/picture":
+            # letztes Bild vom Spielfenster (BGRX), nur aus dem Arbeitsspeicher
+            nr = arg("id")
+            body = SHOT.picture(int(nr)) if nr.isdigit() else None
+            return self._bytes(body, "application/octet-stream") if body else self._json(404, {"error": "not found"})
+        if path.path == "/api/stash/remnants":
+            return self._bytes(REMNANTS.data(), "application/json; charset=utf-8")
+        if path.path == "/api/stash/art":
+            try:
+                return self._bytes(ITEMS.names_art(), "application/json; charset=utf-8")
+            except Exception as e:
+                return self._json(502, {"error": str(e)})
+        if path.path == "/api/programs/available":
+            try:
+                return self._json(200, {"list": PROGRAMS.scan()})
+            except Exception as e:
+                return self._json(500, {"error": str(e)})
+        if path.path.startswith("/program-icon/"):
+            f = PROGRAMS.icon_file(path.path[len("/program-icon/"):])
+            if not f:
+                return self._json(404, {"error": "not found"})
+            body = f.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path.path == "/api/log":
             return self._json(200, LOG.snapshot(int(arg("since", "0") or 0)))
         if path.path == "/api/log/chars":
@@ -307,6 +357,16 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._bytes(CRAFT.mods(arg("page"), refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
             except KeyError:
                 return self._json(400, {"error": L("unbekannte Item-Klasse", "Unknown item class")})
+            except Exception as e:
+                return self._json(502, {"error": L(f"Mod-Daten konnten nicht geladen werden: {e}", f"Could not load the mod data: {e}")})
+        if path.path == "/api/patchnotes":
+            try:
+                return self._bytes(PATCHES.data(refresh=arg("refresh") == "1"), "application/json; charset=utf-8")
+            except Exception as e:
+                return self._json(502, {"error": L(f"Patch Notes konnten nicht geladen werden: {e}", f"Could not load the patch notes: {e}")})
+        if path.path == "/api/search":
+            try:
+                return self._bytes(SEARCH.data(), "application/json; charset=utf-8")
             except Exception as e:
                 return self._json(502, {"error": L(f"Mod-Daten konnten nicht geladen werden: {e}", f"Could not load the mod data: {e}")})
         if path.path == "/api/atlas/versions":
@@ -416,6 +476,37 @@ class Handler(SimpleHTTPRequestHandler):
                 url = json.loads(self.rfile.read(min(length, 8192)).decode("utf-8"))["url"]
                 return self._json(200, {"ok": open_pob(url)})
             except (ValueError, KeyError, TypeError) as e:
+                return self._json(400, {"error": str(e)})
+        if self.path == "/api/stash":
+            # Stash-Bewertung: an/aus, Taste, Fenster nach vorn (cache/stashkey.json, gilt nur für diesen PC)
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                return self._json(200, SHOT.save(dict(json.loads(self.rfile.read(min(length, 2048)).decode("utf-8")))))
+            except (ValueError, KeyError, TypeError, OSError) as e:
+                return self._json(400, {"error": str(e)})
+        if self.path.startswith(("/api/stash/text?", "/api/stash/labels?")):
+            # text: Graustufen-Bild einer Belohnungsliste → gelesener Text · labels: fertig gezeichnete Preise über dem Spiel zeigen
+            path = urllib.parse.urlparse(self.path)
+            try:
+                q = {k: int(v[0]) for k, v in urllib.parse.parse_qs(path.query).items()}
+                length = int(self.headers.get("Content-Length", 0))
+                if length != q["w"] * q["h"] * (1 if path.path == "/api/stash/text" else 4) or length > 7680 * 4320 * 4:
+                    raise ValueError("bad picture")
+                body = self.rfile.read(length)
+                if path.path == "/api/stash/text":
+                    return self._json(200, {"text": READER.read(q["w"], q["h"], body)})
+                return self._json(200, {"ok": SHOT.labels(q["id"], q["x"], q["y"], q["w"], q["h"], body)})
+            except LookupError as e:
+                return self._json(501, {"error": str(e)})
+            except Exception as e:
+                return self._json(400, {"error": str(e)})
+        if self.path in ("/api/programs", "/api/programs/start"):
+            # Programme neben dem Spiel: Liste speichern bzw. starten (nur Einträge der Liste; PUT + JSON wie bei /api/open)
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(min(length, 65536)).decode("utf-8"))
+                return self._json(200, PROGRAMS.start(str(body.get("id") or "")) if self.path.endswith("/start") else PROGRAMS.save(body["list"]))
+            except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as e:
                 return self._json(400, {"error": str(e)})
         if self.path == "/api/window":
             # Fenstergröße/-zustand merken → beim nächsten Start so öffnen (cache/window.json, pro Rechner)
@@ -607,6 +698,8 @@ WINDOW_FILE = ROOT / "cache" / "window.json"
 
 
 def save_window(d: dict):
+    if int(d.get("x", 0)) <= -20000 or int(d.get("y", 0)) <= -20000:
+        return   # minimiert: Windows meldet dann -32000 und 160 × 28 → letzte echte Größe behalten
     mode = d.get("mode") if d.get("mode") in ("normal", "max", "full") else "normal"
     clamp = lambda v, lo, hi: max(lo, min(hi, int(v)))
     out = {"mode": mode, "w": clamp(d.get("w", 1440), 480, 10000), "h": clamp(d.get("h", 900), 360, 10000),
@@ -615,17 +708,50 @@ def save_window(d: dict):
     WINDOW_FILE.write_text(json.dumps(out), encoding="utf-8")
 
 
+def on_screen(x: int, y: int, w: int) -> bool:
+    """Liegt die Titelleiste eines Fensters auf einem angeschlossenen Bildschirm?"""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        at = ctypes.windll.user32.MonitorFromPoint
+        at.argtypes, at.restype = [wintypes.POINT, wintypes.DWORD], wintypes.HANDLE
+        return bool(at(wintypes.POINT(x + w // 2, y + 15), 0))   # 0 = kein Bildschirm → NULL
+    except Exception:
+        return True
+
+
+def middle() -> tuple:
+    """(x, y, b, h) in der Mitte des Hauptbildschirms."""
+    try:
+        import ctypes
+        sw, sh = ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
+    except Exception:
+        sw, sh = 0, 0
+    if sw < 600 or sh < 400:
+        return 0, 0, 1440, 900
+    w, h = min(1440, sw), min(900, sh - 60)
+    return (sw - w) // 2, max(0, (sh - 60 - h) // 2), w, h
+
+
 def window_args() -> list:
     """Startgröße wie beim letzten Schließen: maximiert, Vollbild oder Größe + Position."""
     try:
         w = json.loads(WINDOW_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ["--window-size=1440,900"]
+        w = {}
     if w.get("mode") == "max":
         return ["--start-maximized"]
     if w.get("mode") == "full":
         return ["--start-fullscreen"]
-    return [f"--window-size={int(w['w'])},{int(w['h'])}", f"--window-position={int(w['x'])},{int(w['y'])}"]
+    try:
+        x, y, b, h = (int(w[k]) for k in "xywh")
+    except (KeyError, TypeError, ValueError):
+        x, y, b, h = middle()
+    if not on_screen(x, y, b):   # z. B. zweiter Bildschirm nicht mehr da
+        x, y, b, h = middle()
+    return [f"--window-size={b},{h}", f"--window-position={x},{y}"]
 
 
 APP_TITLE = "PoE2 Companion"   # <title> in app/index.html = Titel des App-Fensters (Edge/Chrome im App-Modus)
@@ -674,6 +800,9 @@ def focus_window() -> bool:
         user32 = ctypes.windll.user32
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)   # SW_RESTORE: aus der Taskleiste zurückholen (maximiert bleibt maximiert)
+        user32.MonitorFromWindow.restype = ctypes.c_void_p
+        if not user32.MonitorFromWindow(ctypes.c_void_p(hwnd), 0):   # liegt neben allen Bildschirmen → in die Mitte holen
+            user32.SetWindowPos(ctypes.c_void_p(hwnd), None, *middle(), 0x0004)   # SWP_NOZORDER
         user32.SetForegroundWindow(hwnd)
         return True
     except Exception:
@@ -774,10 +903,11 @@ def main():
         if not no_window and not focus_window():   # schon offen → nur nach vorn holen
             open_window()
         return
-    global LOG
+    global LOG, SHOT
     cleanup_images()
     mimetypes.add_type("image/webp", ".webp")
     LOG = LogWatcher(DATA_FILE, ROOT / "cache")
+    SHOT = StashShot(ROOT / "cache", focus_window)
     TREE.start_background_checks()  # neuer Baum von GGG (z. B. zu 1.0) wird automatisch geladen
     global SERVER
     server = SERVER = bind_server()

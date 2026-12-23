@@ -68,6 +68,8 @@
         }
         case 'atlas/versions': return file('static/atlas-versions.json');
         case 'craft': return q.get('page') ? file(`static/craft/${encodeURIComponent(q.get('page'))}.json`) : file('static/craft/index.json');
+        case 'search': return file('static/search.json');
+        case 'patchnotes': return file('static/patchnotes.json');
         case 'market/leagues': {
           const r = await CLOUD.proxy({ kind: 'leagues', ...(q.get('all') === '1' ? { all: '1' } : {}) });
           return q.get('all') === '1' ? ok(r) : ok({ ...r, types: await marketTypes() });

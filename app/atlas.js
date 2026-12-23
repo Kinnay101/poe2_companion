@@ -6,6 +6,15 @@
     search: '', results: [], resultIdx: -1, side: !matchMedia('(max-width: 760px)').matches, img: {}, masters: [], masterNames: [], masterTab: 0,
     embed: false, edit: false };   // edit: nur im Bearbeiten-Modus lassen sich Knoten, Optionen und Meister ändern   // embed: in der Build-Seite (ohne Plan-Auswahl; Import ersetzt den verknüpften Plan)
   const MASTER_PICKS = 4;
+  /** Atlas-Meister wie im Spiel: Reihenfolge der Meister und Lage ihrer 12 Punkte (4 Reihen zu 3, von links nach rechts; Zahl = <Meister>Keystone<n>).
+   *  Die Daten kennen nur die Reihe, nicht die Lage darin – abgelesen an Bildern aus dem Spiel, siehe CLAUDE.md. */
+  const MASTER_GRID = {
+    Doryani: [3, 1, 2, 5, 4, 6, 8, 9, 7, 12, 10, 11],
+    Hilda: [1, 2, 3, 5, 4, 6, 9, 7, 8, 11, 12, 10],
+    Jado: [3, 2, 1, 5, 6, 4, 7, 9, 8, 12, 10, 11],
+  };
+  const masterShort = (m) => m.split(/['’ ]/)[0];
+  const byGame = (order, x) => { const i = order.indexOf(x); return i < 0 ? 99 : i; };   // Unbekanntes hinten
   const SIZE = { normal: 54, notable: 80, keystone: 110, jewel: 64 };
   const FRAME = { normal: 1.55, notable: 1.6, keystone: 1.5, jewel: 1.55 };
   const TREE_NAMES = { main: ['Hauptbaum', 'Main tree'] };
@@ -16,7 +25,7 @@
   /* Atlas-Linien wie beim Passivbaum: eine Linie = Hauptversion = Liga („0.5“, „1.0“). Jeder Plan hat `tv`; fehlt es,
      stammt er aus der Zeit vor 1.0 (LEGACY). A.lines[linie] = vorbereitete Daten, useLine() macht eine Linie aktiv. */
   const LEGACY = '0.5';
-  const PER_LINE = ['data', 'masters', 'masterNames', 'nodes', 'adj', 'edges', 'trees'];
+  const PER_LINE = ['data', 'masters', 'masterNames', 'nodes', 'adj', 'edges', 'trees', 'mtrees', 'mnodes'];
   A.lines = {}; A.line = null; A.current = null; A.versions = null;
   const planLine = (p) => p?.tv || (p === A.sb ? A.current : LEGACY) || A.current;
   const lineLabel = (l) => `${L('Atlas', 'Atlas')} ${l}`;
@@ -55,8 +64,11 @@
 
   function prepare(data) {
     A.data = data;
-    A.masters = data.masters || [];
-    A.masterNames = [...new Set(A.masters.map((m) => m.master))];
+    const gridPos = (m) => byGame(MASTER_GRID[masterShort(m.master)] || [], +(/(\d+)$/.exec(m.icon) || [])[1]);
+    // Atlas-Meister gibt es erst seit 0.5 (poe2db hat nur die aktuellen, auch für ältere Linien)
+    A.masters = (parseFloat(data.line) < 0.5 ? [] : data.masters || []).map((m) => ({ ...m, s: m.s.filter((t) => !/\[[-\d, ]+\]$/.test(t)) }))   // interne Werte ohne Spieltext („… [100]“) weglassen
+      .sort((a, b) => a.tier - b.tier || gridPos(a) - gridPos(b));
+    A.masterNames = [...new Set(A.masters.map((m) => m.master))].sort((a, b) => byGame(Object.keys(MASTER_GRID), masterShort(a)) - byGame(Object.keys(MASTER_GRID), masterShort(b)));
     A.nodes = new Map(Object.entries(data.nodes).map(([id, n]) => [id, { ...n, id }]));
     A.adj = new Map([...A.nodes.keys()].map((id) => [id, new Set()]));
     A.edges = data.edges.map(([a, b, cx, cy]) => {
@@ -87,6 +99,7 @@
   /** Höchstpunkte im Hauptbaum laut Guides (12/2026; nicht aus den Spieldaten): 1.0 = 75 von 80 Knoten, 0.5 = 301 von 336 */
   const KNOWN_MAX = { '1.0': { main: 75 }, '0.5': { main: 301 } };
   function layout() {
+    A.mtrees = []; A.mnodes = new Map();
     const main = A.trees.find((t) => t.id === 'main'), subs = A.trees.filter((t) => t.id !== 'main');
     if (!main) return;
     main.frame = [main.cx - main.w / 2 - PAD, main.cy - main.h / 2 - PAD - TOP, main.cx + main.w / 2 + PAD, main.cy + main.h / 2 + PAD];
@@ -99,8 +112,8 @@
     const right = subs.filter((t) => t.cx >= main.cx).sort((a, b) => a.cy - b.cy);
     while (left.length - right.length > 1) right.push(left.splice(left.reduce((m, t, i) => (t.cx > left[m].cx ? i : m), 0), 1)[0]);
     while (right.length - left.length > 1) left.push(right.splice(right.reduce((m, t, i) => (t.cx < right[m].cx ? i : m), 0), 1)[0]);
-    const shift = {};
-    for (const [side, colX] of [[left, main.frame[0] - GAP * 2 - fw / 2], [right, main.frame[2] + GAP * 2 + fw / 2]]) {
+    const shift = {}, mw = A.masterNames.length ? layoutMasters(main, fh) : 0;
+    for (const [side, colX] of [[left, main.frame[0] - GAP * 2 - fw / 2 - (mw && mw + GAP)], [right, main.frame[2] + GAP * 2 + fw / 2]]) {
       side.sort((a, b) => a.cy - b.cy);
       let y = main.cy - (side.length * fh + (side.length - 1) * GAP) / 2;
       for (const t of side) {
@@ -114,6 +127,24 @@
     for (const n of A.nodes.values()) { const d = shift[treeOf(n)]; if (d) { n.x += d[0]; n.y += d[1]; } }
     for (const e of A.edges) { const d = shift[treeOf(e.a)]; if (d && e.cx != null) { e.cx += d[0]; e.cy += d[1]; } }
   }
+
+  /** Atlas-Meister als eigene Felder direkt links neben dem Hauptbaum, untereinander, die Punkte im Raster wie im Spiel. Gibt die Breite zurück. */
+  function layoutMasters(main, fh) {
+    const M = 130, SP = 95, tile = (fh - TOP - 2 * M - 3 * SP) / 4, mw = 3 * tile + 2 * SP + 2 * M;
+    const x1 = main.frame[0] - GAP * 2, x0 = x1 - mw;
+    let y = main.cy - (A.masterNames.length * fh + (A.masterNames.length - 1) * GAP) / 2;
+    for (const master of A.masterNames) {
+      const t = { id: 'm|' + master, master, tile, max: MASTER_PICKS, cx: (x0 + x1) / 2, cy: y + TOP + (fh - TOP) / 2, w: mw, h: fh - TOP, frame: [x0, y, x1, y + fh] };
+      A.mtrees.push(t);
+      for (const tier of [1, 2, 3, 4]) A.masters.filter((m) => m.master === master && m.tier === tier).forEach((m, col) => {
+        const id = `m|${master}|${m.name}`;
+        A.mnodes.set(id, { id, m, n: m.name, s: m.s, x: x0 + M + tile / 2 + col * (tile + SP), y: y + TOP + M + tile / 2 + (tier - 1) * (tile + SP), tile });
+      });
+      y += fh + GAP;
+    }
+    return mw;
+  }
+  const nodeOf = (id) => A.nodes?.get(id) || A.mnodes?.get(id);
 
   function img(path) {
     if (!path) return null;
@@ -252,8 +283,9 @@
     input.addEventListener('input', () => { A.search = input.value; runSearch(); });
     input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); nextResult(ev.shiftKey ? -1 : 1); } });
   }
-  const barRest = (p, pts) => `
-      <div class="seg at-jump">${A.trees.map((t) => `<button data-action="atlas-jump" data-tree="${t.id}">${esc(treeLabel(t.id))} <span class="at-pts ${pts[t.id] ? 'on' : ''}"><b>${pts[t.id] || 0}</b>/${t.max}</span></button>`).join('')}</div>
+  const masterJump = (p) => (A.mtrees.length ? `<button data-action="atlas-jump" data-tree="masters">${L('Meister', 'Masters')} <span class="at-pts ${masterCount(p) ? 'on' : ''}"><b>${masterCount(p)}</b>/${MASTER_PICKS}</span></button>` : '');
+  const barRest = (p, pts, mjump = masterJump(p)) => `
+      <div class="seg at-jump">${A.trees.map((t, i) => `${i === 1 ? mjump : ''}<button data-action="atlas-jump" data-tree="${t.id}">${esc(treeLabel(t.id))} <span class="at-pts ${pts[t.id] ? 'on' : ''}"><b>${pts[t.id] || 0}</b>/${t.max}</span></button>`).join('')}</div>
       <label class="search tree-search">${icon('search')}<input id="at-search" placeholder="${L('Knoten suchen …', 'Search nodes …')}" value="${esc(A.search)}" spellcheck="false">
         <span class="muted small" id="at-count">${A.search.length > 1 ? A.results.length : ''}</span></label>
       ${A.masters.length ? masterButton(p) : ''}
@@ -262,8 +294,8 @@
       <button class="icon-btn ${A.side ? 'on' : ''}" data-action="atlas-side" title="${L('Zusammenfassung', 'Summary')}">${icon('sidebar')}</button>${A.embed && !A.entry ? fullBtn() : ''}`;
 
   function runSearch() {
-    const q = A.search.trim().toLowerCase();
-    A.results = q.length < 2 ? [] : [...A.nodes.values()].filter((n) => usable(n) && (n.n.toLowerCase().includes(q) || n.s.some((s) => s.toLowerCase().includes(q)))).map((n) => n.id);
+    const q = A.search.trim().toLowerCase(), hit = (n) => n.n.toLowerCase().includes(q) || n.s.some((s) => s.toLowerCase().includes(q));
+    A.results = q.length < 2 ? [] : [...A.nodes.values()].filter((n) => usable(n) && hit(n)).concat([...A.mnodes.values()].filter(hit)).map((n) => n.id);
     A.resultIdx = -1;
     const c = $a('#at-count'); if (c) c.textContent = q.length > 1 ? A.results.length : '';
     draw();
@@ -271,7 +303,7 @@
   function nextResult(dir) {
     if (!A.results.length) return;
     A.resultIdx = (A.resultIdx + dir + A.results.length) % A.results.length;
-    const n = A.nodes.get(A.results[A.resultIdx]);
+    const n = nodeOf(A.results[A.resultIdx]);
     A.view = { cx: n.x, cy: n.y, s: Math.max(A.view.s, 0.3) }; draw();
   }
 
@@ -304,7 +336,7 @@
   function masterButton(p) {
     const m = activeMaster(p);
     if (!m) return `<button class="btn btn-sm" data-action="atlas-masters">${icon('star')}${L('Atlas-Meister', 'Atlas masters')}</button>`;
-    return `<button class="btn btn-sm at-mbtn" data-action="atlas-masters" title="${esc(`${L('Aktiver Meister', 'Active master')}: ${m}\n${masterPicks(p, m).map((x) => x.name).join(', ')}`)}">${icon('star')}<b>${esc(m.split(/['’ ]/)[0])}</b>
+    return `<button class="btn btn-sm at-mbtn" data-action="atlas-masters" title="${esc(`${L('Aktiver Meister', 'Active master')}: ${m}\n${masterPicks(p, m).map((x) => x.name).join(', ')}`)}">${icon('star')}<b>${esc(masterShort(m))}</b>
       ${masterPicks(p, m).map((x) => `<img src="atlas-art/${esc(x.icon)}.webp" alt="">`).join('')}<span class="at-mcount">${masterCount(p)}/${MASTER_PICKS}</span></button>`;
   }
   function optLine(p, n) {
@@ -341,7 +373,7 @@
   function masterHtml() {
     const p = plan(), name = A.masterNames[A.masterTab] || A.masterNames[0];
     const picks = p.masters[name] || [];
-    const list = A.masters.filter((m) => m.master === name).sort((a, b) => a.tier - b.tier);
+    const list = A.masters.filter((m) => m.master === name);   // schon in der Reihenfolge des Spiels
     const act = activeMaster(p);
     return `<div class="seg at-mtabs">${A.masterNames.map((m, i) => `<button class="${m === name ? 'on' : ''}" data-action="atlas-mtab" data-i="${i}">${m === act ? `${icon('star')}` : ''}${esc(m)} <b>${(p.masters[m] || []).length}</b></button>`).join('')}</div>
       <div class="at-mhead">${L('Gewählt', 'Selected')}: <b>${picks.length}</b> / ${MASTER_PICKS}
@@ -355,6 +387,7 @@
       <p class="muted small">${L('Quelle', 'Source')}: poe2db (CC BY-NC-SA)</p>`;
   }
   function openMasters() {
+    A.masterTab = Math.max(0, A.masterNames.indexOf(activeMaster(plan())));
     openModal(`${modalHead(L('Atlas-Meister', 'Atlas masters'))}<div class="modal-body" id="at-mbody">${masterHtml()}</div>`);
   }
   const rerenderMasters = () => { const b = $a('#at-mbody'); if (b) b.innerHTML = masterHtml(); };
@@ -401,12 +434,16 @@
 
   /* ---------------------------------------------------------- Zeichnen */
   function fit(t) {
-    const w = canvas.clientWidth, h = canvas.clientHeight;
-    if (t?.frame) { const [a, b, c, d] = t.frame; A.view = { cx: (a + c) / 2, cy: (b + d) / 2, s: Math.min(w / (c - a + 300), h / (d - b + 300), 0.35) }; return; }
-    if (t) { A.view = { cx: t.cx, cy: t.cy, s: Math.min(w / (t.w + 900), h / (t.h + 900), 0.35) }; return; }
+    const h = canvas.clientHeight, sd = $a('#at-side'), cover = sd && !sd.hidden && sd.offsetWidth < canvas.clientWidth * 0.4 ? sd.offsetWidth + 10 : 0;
+    const w = canvas.clientWidth - cover;   // die Zusammenfassung liegt rechts über dem Baum → in den freien Teil einpassen
+    const set = (cx, cy, s) => { A.view = { cx: cx + cover / 2 / s, cy, s }; };
+    if (t?.frame) { const [a, b, c, d] = t.frame; set((a + c) / 2, (b + d) / 2, Math.min(w / (c - a + 300), h / (d - b + 300), 0.35)); return; }
+    if (t) { set(t.cx, t.cy, Math.min(w / (t.w + 900), h / (t.h + 900), 0.35)); return; }
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const x of A.trees) { const f = x.frame || [x.cx - x.w / 2, x.cy - x.h / 2, x.cx + x.w / 2, x.cy + x.h / 2]; x0 = Math.min(x0, f[0]); y0 = Math.min(y0, f[1]); x1 = Math.max(x1, f[2]); y1 = Math.max(y1, f[3]); }
-    A.view = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, s: Math.min(w / (x1 - x0 + 300), h / (y1 - y0 + 300)) };
+    for (const x of [...A.trees, ...A.mtrees]) { const f = x.frame || [x.cx - x.w / 2, x.cy - x.h / 2, x.cx + x.w / 2, x.cy + x.h / 2]; x0 = Math.min(x0, f[0]); y0 = Math.min(y0, f[1]); x1 = Math.max(x1, f[2]); y1 = Math.max(y1, f[3]); }
+    const tl = $a('#at-tools'), top = tl && !tl.hidden ? tl.offsetHeight + 12 : 0;   // Werkzeuge oben links nicht über die Felder legen
+    const k = Math.min(w / (x1 - x0 + 300), (h - top) / (y1 - y0 + 300));
+    set((x0 + x1) / 2, (y0 + y1) / 2 - top / 2 / k, k);
   }
   function draw() { if (!canvas || !A.nodes || raf) return; raf = requestAnimationFrame(() => { raf = 0; if (canvas) paint(); }); }   // ohne canvas: Seite schon gewechselt
 
@@ -426,8 +463,10 @@
     const onScreen = (n) => n.x > vx0 && n.x < vx1 && n.y > vy0 && n.y < vy1;
 
     // Bereiche: Rahmen (gleich groß, nicht überlappend), Hintergrundbild darin, Kopfleiste mit Name + Punkten
-    const pts = pointsByTree(p);
-    for (const t of A.trees) {
+    const pts = pointsByTree(p), act = activeMaster(p);
+    for (const t of A.mtrees) pts[t.id] = masterPicks(p, t.master).length;
+    for (const t of [...A.trees, ...A.mtrees]) {
+      const lit = t.master ? t.master === act : pts[t.id];   // bei den Meistern leuchtet nur der aktive
       const [x0, y0, x1, y1] = t.frame || [t.cx - t.w / 2, t.cy - t.h / 2, t.cx + t.w / 2, t.cy + t.h / 2];
       const fw = x1 - x0, fh = y1 - y0, r = 140;
       ctx.save();
@@ -446,19 +485,38 @@
       ctx.beginPath(); ctx.moveTo(x0 + r * 0.6, y0 + TOP); ctx.lineTo(x1 - r * 0.6, y0 + TOP);
       ctx.lineWidth = Math.max(1 / s, 6); ctx.strokeStyle = 'rgba(233,194,122,0.22)'; ctx.stroke();
       ctx.beginPath(); ctx.roundRect(x0, y0, fw, fh, r);
-      ctx.lineWidth = Math.max(1.2 / s, 10); ctx.strokeStyle = pts[t.id] ? 'rgba(233,194,122,0.55)' : 'rgba(233,194,122,0.25)'; ctx.stroke();
+      ctx.lineWidth = Math.max(1.2 / s, 10); ctx.strokeStyle = lit ? `rgba(233,194,122,${t.master ? 0.85 : 0.55})` : 'rgba(233,194,122,0.25)'; ctx.stroke();
       ctx.beginPath(); ctx.roundRect(x0 + 28, y0 + 28, fw - 56, fh - 56, r - 24);
       ctx.lineWidth = Math.max(0.6 / s, 4); ctx.strokeStyle = 'rgba(233,194,122,0.10)'; ctx.stroke();
       const fs = Math.max(14 / s, 120);
       ctx.font = `650 ${fs}px Segoe UI, sans-serif`; ctx.textBaseline = 'middle';
       ctx.fillStyle = 'rgba(240,206,140,0.95)'; ctx.textAlign = 'left';
-      const label = treeLabel(t.id), room = fw - 240, sum = `${pts[t.id] || 0} / ${t.max} ${L('Punkte', 'pts')}`;
+      const label = t.master ? masterShort(t.master) : treeLabel(t.id), room = fw - 240;
+      const sum = `${pts[t.id] || 0} / ${t.max} ${t.master && lit ? L('aktiv', 'active') : L('Punkte', 'pts')}`;
       const nameW = ctx.measureText(label).width;   // weit herausgezoomt (Handy): Name verkleinern, Punkte nur wenn noch Platz ist
       if (nameW > room) ctx.font = `650 ${fs * room / nameW}px Segoe UI, sans-serif`;
       ctx.fillText(label, x0 + 120, y0 + TOP / 2 + 8);
-      ctx.textAlign = 'right'; ctx.fillStyle = pts[t.id] ? 'rgba(240,206,140,0.95)' : 'rgba(200,190,170,0.45)';
+      ctx.textAlign = 'right'; ctx.fillStyle = lit ? 'rgba(240,206,140,0.95)' : 'rgba(200,190,170,0.45)';
       ctx.font = `600 ${fs * 0.8}px Segoe UI, sans-serif`;
-      if (nameW + ctx.measureText(sum).width + fs < room) ctx.fillText(sum, x1 - 120, y0 + TOP / 2 + 8);
+      const fits = [sum, `${pts[t.id] || 0} / ${t.max}`].find((x) => nameW + ctx.measureText(x).width + fs * 0.6 < room);   // sonst nur die Zahlen
+      if (fits) ctx.fillText(fits, x1 - 120, y0 + TOP / 2 + 8);
+    }
+    // Punkte der Atlas-Meister
+    for (const n of A.mnodes.values()) {
+      if (!onScreen(n)) continue;
+      const on = (p.masters?.[n.m.master] || []).includes(n.n), live = on && n.m.master === act, k = n.tile, x = n.x - k / 2, y = n.y - k / 2, im = img(n.m.icon);
+      ctx.save(); ctx.beginPath(); ctx.roundRect(x, y, k, k, k * 0.08); ctx.clip();
+      ctx.fillStyle = '#232831'; ctx.fill();
+      if (im) ctx.drawImage(im, x, y, k, k);
+      if (!live) { ctx.fillStyle = `rgba(10,12,16,${on ? 0.3 : A.hover === n.id ? 0.4 : 0.62})`; ctx.fill(); }
+      else { ctx.fillStyle = 'rgba(240,201,119,0.22)'; ctx.fill(); }
+      ctx.restore();
+      ctx.beginPath(); ctx.roundRect(x, y, k, k, k * 0.08);
+      ctx.lineWidth = on ? Math.max(2.2 / s, 22) : Math.max(0.8 / s, 6); ctx.strokeStyle = live ? '#f0c977' : on ? 'rgba(240,201,119,0.55)' : A.hover === n.id ? '#8b93a3' : '#3a404c'; ctx.stroke();
+      if (n.id === A.tap || hits.has(n.id)) {
+        ctx.beginPath(); ctx.roundRect(x - 26, y - 26, k + 52, k + 52, k * 0.12); ctx.lineWidth = Math.max(2.5 / s, 12);
+        ctx.strokeStyle = n.id === A.tap || A.results[A.resultIdx] === n.id ? '#ffffff' : '#4fc3f7'; ctx.stroke();
+      }
     }
     // Mastery-Verzierungen
     for (const n of A.nodes.values()) {
@@ -538,6 +596,11 @@
     const { cx, cy, s } = A.view;
     const x = (mx - canvas.clientWidth / 2) / s + cx, y = (my - canvas.clientHeight / 2) / s + cy;
     let best = null, bestD = Infinity;
+    for (const n of A.mnodes.values()) {
+      const d = Math.max(Math.abs(n.x - x), Math.abs(n.y - y));
+      if (d < n.tile * 0.62 && d < bestD) { best = n; bestD = d; }
+    }
+    if (best) return best;
     for (const n of A.nodes.values()) {
       if (!usable(n) || n.k === 'root') continue;
       const d = Math.hypot(n.x - x, n.y - y), lim = Math.max((SIZE[n.k] || 54) * 0.75, (byTouch() ? 20 : 10) / s);
@@ -545,6 +608,27 @@
     }
     return best;
   }
+
+  const masterInfo = (n) => `<div class="tt-name k-notable">${esc(n.n)}</div><div class="tt-kind">${esc(n.m.master)} · ${L('Reihe', 'Row')} ${n.m.tier}</div>
+      <div class="tt-stats">${n.s.map(esc).join('<br>')}</div>`;
+  /** Punkt eines Meisters an- oder abwählen; wer gerade gewählt wird, ist aktiv */
+  function pickMaster(master, name) {
+    if (!editing()) { toast(L('Nur ansehen – zum Ändern oben auf „Bearbeiten“ klicken.', 'View only – click “Edit” above to make changes.')); return false; }
+    const p = plan(), l = (p.masters[master] ||= []);
+    if (l.includes(name)) l.splice(l.indexOf(name), 1);
+    else if (l.length >= MASTER_PICKS) { toast(L(`Höchstens ${MASTER_PICKS} Punkte pro Meister.`, `At most ${MASTER_PICKS} points per master.`)); return false; }
+    else l.push(name);
+    if (!l.length) delete p.masters[master];
+    if (l.length) p.master = master; else if (p.master === master) delete p.master;
+    save(p); return true;
+  }
+  /** Meister mit gewählten Punkten, dessen Feld (nicht ein Punkt) an dieser Stelle liegt und der noch nicht aktiv ist */
+  function idleMasterAt(mx, my) {
+    const { cx, cy, s } = A.view, x = (mx - canvas.clientWidth / 2) / s + cx, y = (my - canvas.clientHeight / 2) / s + cy, p = plan();
+    const t = A.mtrees.find(({ frame: f }) => x > f[0] && x < f[2] && y > f[1] && y < f[3]);
+    return editing() && t && t.master !== activeMaster(p) && p.masters?.[t.master]?.length ? t : null;
+  }
+  const activate = (master) => { if (!editing()) return; const p = plan(); p.master = master; save(p); rerenderMasters(); refresh(); };
 
   /** Name, Art, Werte und Optionen eines Knotens (Tooltip und Info-Feld) */
   function nodeInfo(n, p) {
@@ -559,7 +643,10 @@
     const el = $a('#at-tip');
     if (!n) { el.hidden = true; return; }
     const p = plan(), alloc = p.nodes.includes(n.id), path = alloc ? null : shortestPath(p, n.id);
-    el.innerHTML = `${nodeInfo(n, p)}
+    const on = n.m && p.masters?.[n.m.master]?.includes(n.n);
+    el.innerHTML = n.master ? `<div class="tt-name k-notable">${esc(n.master)}</div><div class="tt-hint">${L('Klick: als aktiven Meister setzen', 'Click: make active master')}</div>`
+      : n.m ? `${masterInfo(n)}<div class="tt-hint">${!editing() ? L('Zum Ändern oben auf „Bearbeiten“ klicken', 'Click “Edit” above to make changes') : on ? L('Klick: abwählen', 'Click: deselect') : L('Klick: wählen', 'Click: select')}</div>`
+      : `${nodeInfo(n, p)}
       <div class="tt-hint">${!editing() ? L('Zum Ändern oben auf „Bearbeiten“ klicken', 'Click “Edit” above to make changes') : alloc && n.o ? L('Klick: Option wählen oder entfernen', 'Click: choose option or remove') : alloc ? L('Klick: entfernen', 'Click: remove') : path ? L(`Klick: skillen (+${path.length} ${path.length === 1 ? 'Punkt' : 'Punkte'})`, `Click: allocate (+${path.length} ${path.length === 1 ? 'point' : 'points'})`) : L('Nicht erreichbar', 'Not reachable')}</div>`;
     el.hidden = false;
     const wrap = $a('#at-wrap').getBoundingClientRect();
@@ -569,7 +656,12 @@
 
   /** Finger: Info-Feld zum angetippten Knoten (A.tap) */
   function sheet() {
-    const wrap = $a('#at-wrap'), n = A.tap && A.nodes?.get(A.tap);
+    const wrap = $a('#at-wrap'), n = A.tap && nodeOf(A.tap);
+    if (n?.m) {
+      const p = plan(), picks = p.masters?.[n.m.master] || [], on = picks.includes(n.n), idle = picks.length && n.m.master !== activeMaster(p);
+      return infoSheet(wrap, 'atlas', `${masterInfo(n)}${on ? `<div class="tt-hint">${L('Im Plan', 'In the plan')}</div>` : !editing() ? `<div class="tt-hint">${L('Nicht im Plan', 'Not in the plan')}</div>` : ''}`,
+        !editing() ? '' : `<button class="btn ${on ? '' : 'btn-primary'}" data-action="atlas-info-do">${on ? `${icon('x')}${L('Abwählen', 'Deselect')}` : `${icon('plus')}${L('Wählen', 'Select')}`}</button>${idle ? `<button class="btn" data-action="atlas-mactive" data-name="${esc(n.m.master)}">${icon('star')}${L('Als aktiven Meister setzen', 'Make active master')}</button>` : ''}`);
+    }
     if (!n || !usable(n)) { A.tap = null; return infoSheet(wrap, 'atlas', null); }
     const p = plan(), on = p.nodes.includes(n.id), edit = editing(), path = !on && edit ? shortestPath(p, n.id) : null;
     const state = on ? L('Im Plan', 'In the plan') : !edit ? L('Nicht im Plan', 'Not in the plan') : path ? '' : L('Von hier aus nicht erreichbar', 'Not reachable from here');
@@ -579,7 +671,7 @@
   }
   function tap(id) {
     A.tap = A.hover = id;
-    const el = sheet(), n = id && A.nodes.get(id);
+    const el = sheet(), n = id && nodeOf(id);
     const v = el && n && clearOfSheet(canvas, A.view, n, el);
     if (v) A.view = v;
     if (el) showSheet(el);
@@ -588,6 +680,7 @@
 
   function toggle(n) {
     const p = plan();
+    if (n.m) { if (pickMaster(n.m.master, n.n)) refresh(); return; }
     if (!editing()) { toast(L('Nur ansehen – zum Ändern oben auf „Bearbeiten“ klicken.', 'View only – click “Edit” above to make changes.')); return; }
     if (p.nodes.includes(n.id)) {
       if (n.o) { tip(null); openChoice(n, false); return; }
@@ -625,11 +718,12 @@
       if (ev.pointerType === 'touch') return;   // Finger: Info-Feld statt Tooltip
       const n = nodeAt(mx, my);
       if ((n?.id || null) !== A.hover) { A.hover = n?.id || null; draw(); }
-      canvas.style.cursor = n ? 'pointer' : 'grab';
-      tip(n, mx, my);
+      const idle = n ? null : idleMasterAt(mx, my);
+      canvas.style.cursor = n || idle ? 'pointer' : 'grab';
+      tip(n || idle, mx, my);
     });
     canvas.addEventListener('pointerup', (ev) => {
-      if (drag && !drag.moved && ev.button === 0) { const r = canvas.getBoundingClientRect(); const n = nodeAt(ev.clientX - r.left, ev.clientY - r.top); if (ev.pointerType === 'touch') tap(n?.id || null); else { if (A.tap) tap(null); if (n) toggle(n); } }
+      if (drag && !drag.moved && ev.button === 0) { const r = canvas.getBoundingClientRect(); const n = nodeAt(ev.clientX - r.left, ev.clientY - r.top); if (ev.pointerType === 'touch') tap(n?.id || null); else { if (A.tap) tap(null); const idle = n ? null : idleMasterAt(ev.clientX - r.left, ev.clientY - r.top); if (n) toggle(n); else if (idle) { tip(null); activate(idle.master); } } }
       drag = null;
     });
     canvas.addEventListener('pointerleave', (ev) => { if (ev.pointerType === 'touch') return; A.hover = null; tip(null); draw(); });
@@ -708,10 +802,13 @@
 
   Object.assign(ACTIONS, {
     'atlas-info-x': () => tap(null),
-    'atlas-info-do': () => { const n = A.nodes.get(A.tap); if (n) toggle(n); },
+    'atlas-info-do': () => { const n = nodeOf(A.tap); if (n) toggle(n); },
     'atlas-zoom': (a) => zoomAt(parseFloat(a.dataset.z)),
     'atlas-fit': () => { fit(); draw(); },
-    'atlas-jump': (a) => { fit(A.trees.find((t) => t.id === a.dataset.tree)); draw(); },
+    'atlas-jump': (a) => {
+      const m = A.mtrees;
+      fit(a.dataset.tree === 'masters' && m.length ? { frame: [m[0].frame[0], m[0].frame[1], m[0].frame[2], m.at(-1).frame[3]] } : A.trees.find((t) => t.id === a.dataset.tree)); draw();
+    },
     'atlas-side': () => { A.side = !A.side; side(); bar(); },
     'atlas-reset': () => {
       const p = plan();
@@ -756,20 +853,9 @@
     },
     'atlas-nextopt': () => nextOpt(),
     'atlas-mtab': (a) => { A.masterTab = +a.dataset.i; rerenderMasters(); },
-    'atlas-mpick': (a) => {
-      if (!editing()) { toast(L('Nur ansehen – zum Ändern im Atlas-Baum auf „Bearbeiten“ klicken.', 'View only – click “Edit” in the atlas tree to make changes.')); return; }
-      const p = plan(), name = A.masterNames[A.masterTab] || A.masterNames[0];
-      const l = (p.masters[name] ||= []), x = a.dataset.name;
-      if (l.includes(x)) l.splice(l.indexOf(x), 1);
-      else if (l.length >= MASTER_PICKS) { toast(L(`Höchstens ${MASTER_PICKS} Knoten pro Meister.`, `At most ${MASTER_PICKS} nodes per master.`)); return; }
-      else l.push(x);
-      if (!l.length) delete p.masters[name];
-      if (l.length) p.master = name; else if (p.master === name) delete p.master;   // wer gerade gewählt wird, ist aktiv
-      save(p); rerenderMasters(); bar(); side();
-    },
+    'atlas-mpick': (a) => { if (pickMaster(A.masterNames[A.masterTab] || A.masterNames[0], a.dataset.name)) { rerenderMasters(); refresh(); } },
     'atlas-edit': () => { A.edit = !A.edit; A.hover = null; refresh(); },
-    'atlas-mactive': (a) => {
-      if (!editing()) return; const p = plan(); p.master = a.dataset.name; save(p); rerenderMasters(); bar(); side(); },
+    'atlas-mactive': (a) => activate(a.dataset.name),
     'atlas-refresh': async () => {
       toast(L('Lade Atlas-Baum neu …', 'Reloading atlas tree …'));
       try { await fetchLine(A.line, true); useLine(A.line); refresh(); } catch (err) { toast(err.message); }

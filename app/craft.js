@@ -5,7 +5,8 @@
 (() => {
   const C = { page: null, cat: null, base: null, choose: false, mode: 'calc', data: null, error: null, loading: false, groups: [], tiers: [],
     ilvl: 82, cap: 3, rarity: 'normal', mods: [], des: null, corrupt: false, targets: {}, open: new Set(), q: '', all: false, prices: null, rune: '', frac: null, crafted: null, catal: '', plan: null,
-    sim: { steps: [], runs: 1000, baseCost: 0 }, simRes: null, simRun: null };
+    sim: { steps: [], runs: 1000, baseCost: 0 }, simRes: null, simRun: null,
+    adv: false, basePrice: 5, clean: [0, 0, 0], edited: false, unknown: [], texts: {}, sOpen: '', sWay: 'mine', quick: null, quickSig: '' };   // einfache Ansicht
   const STORE = 'poe2c-craft';
   // Höchstzahl Präfixe/Suffixe: selten 3/3, Juwelen nur 2/2 (C.cap, gesetzt in prepare). „any“ = Vaal auf Juwel ignoriert die Grenze.
   const MAX = { normal: [0, 0], magic: [1, 1], get rare() { return [C.cap, C.cap]; }, any: [3, 3] };
@@ -107,7 +108,7 @@
     if (C.page && !findClass(C.page)) { C.page = null; C.cat = null; C.base = null; }
   }
   function save() {
-    localStorage.setItem(STORE, JSON.stringify({ page: C.page, cat: C.cat, base: C.base, mode: C.mode, flowId: C.flowId, ilvl: C.ilvl, rarity: C.rarity, mods: C.mods, des: C.des, frac: C.frac, crafted: C.crafted, catal: C.catal, corrupt: C.corrupt, targets: C.targets, sim: C.sim, rune: C.rune }));
+    localStorage.setItem(STORE, JSON.stringify({ page: C.page, cat: C.cat, base: C.base, mode: C.mode, flowId: C.flowId, ilvl: C.ilvl, rarity: C.rarity, mods: C.mods, des: C.des, frac: C.frac, crafted: C.crafted, catal: C.catal, corrupt: C.corrupt, targets: C.targets, sim: C.sim, rune: C.rune, adv: C.adv, basePrice: C.basePrice, clean: C.clean, edited: C.edited, unknown: C.unknown, texts: C.texts }));
   }
 
   async function loadPage(page) {
@@ -195,6 +196,7 @@
     C.hasSac = !!SACRIFICE[boneKind()] && C.up.size > 0;
     C.cap = findCat(C.page)?.id === 'jewel' ? 2 : 3;
     for (const k of Object.keys(C.targets)) if (!byKey.has(k)) delete C.targets[k];
+    C.quickSig = '';
   }
 
   /* ---------------------------------------------------------- Rechnen */
@@ -473,14 +475,17 @@
 
   /* ---------------------------------------------------------- Item-Text */
   function matchText(text) {
+    // ausführlicher Text (Strg+Alt+C): Kopfzeilen { … }, Bereiche hinter den Werten und Zusätze weglassen
+    text = String(text).replace(/^\s*\{.*\}\s*$\n?/gm, '').replace(/(\d)\(-?[\d.]+-+[\d.]+\)/g, '$1').replace(/ — Unscalable Value/g, '');
     const item = parseItemText(text);
     if (!item) return null;
     const ilvl = text.match(/(Item Level|Gegenstandsstufe):\s*(\d+)/i);
     const lines = item.mods.filter((m) => m.k === 'mod' || m.k === 'crafted').map((m) => m.t);
     const cr = new Set(item.mods.filter((m) => m.k === 'crafted').map((m) => m.t));
     const fr = new Set(String(text).split(/\r?\n/).filter((l) => /\(fractured\)/i.test(l)).map((l) => l.replace(/(\s*\((crafted|fractured|desecrated)\))+\s*$/i, '').trim()));
-    const found = [], unknown = [];
-    let frac = null, crafted = null;
+    const dr = new Set(String(text).split(/\r?\n/).filter((l) => /\(desecrated\)/i.test(l)).map((l) => l.replace(/(\s*\((crafted|fractured|desecrated)\))+\s*$/i, '').trim()));
+    const found = [], unknown = [], texts = {};
+    let frac = null, crafted = null, desec = null;
     const re = (t) => {
       const ranges = [];
       const src = t.split(' / ').map((seg) => '^' + seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -506,25 +511,25 @@
         const score = (fit ? 1000 : 0) + c.src.length * 100 - c.t.tier;
         if (!best || score > best.score) best = { c, idx, score };
       }
-      if (best) { best.idx.forEach((j) => used.add(j)); found.push(best.c.t.i); if (best.idx.some((j) => fr.has(lines[j]))) frac = best.c.t.i; if (best.idx.some((j) => cr.has(lines[j]))) crafted = best.c.t.i; }
+      if (best) { best.idx.forEach((j) => used.add(j)); found.push(best.c.t.i); texts[best.c.t.i] = best.idx.map((j) => lines[j]).join(' / '); if (best.idx.some((j) => fr.has(lines[j]))) frac = best.c.t.i; if (best.idx.some((j) => cr.has(lines[j]))) crafted = best.c.t.i; if (best.idx.some((j) => dr.has(lines[j]))) desec = best.c.t.i; }
       else unknown.push(lines[li]);
     }
     const rm = text.match(/Can roll (\w+) modifiers/i);
     const rune = (rm && Object.keys(RUNES).find((k) => RUNES[k].pool.toLowerCase() === rm[1].toLowerCase())) || '';
-    const des = found.find((i) => T(i).pool === 'desecrated') ?? null;
+    const des = found.find((i) => T(i).pool === 'desecrated') ?? desec;
     const corrupt = /^\s*(Corrupted|Verderbt)\s*$/mi.test(text);
-    return { rarity: ['normal', 'magic', 'rare'].includes(item.rarity) ? item.rarity : 'rare', ilvl: ilvl ? +ilvl[2] : null, mods: found.filter((i) => T(i).gen <= 2), unknown, cls: item.cls, rune, des, frac, crafted, corrupt };
+    return { rarity: ['normal', 'magic', 'rare'].includes(item.rarity) ? item.rarity : 'rare', ilvl: ilvl ? +ilvl[2] : null, mods: found.filter((i) => T(i).gen <= 2), texts, unknown, cls: item.cls, rune, des, frac, crafted, corrupt };
   }
 
   /* ---------------------------------------------------------- Preise */
   async function prices() {
     if (C.prices) return C.prices;
     if (typeof loadPrices !== 'function') return null;
-    const map = {};
+    const map = {}, img = map.__img = {};
     for (const type of ['Currency', 'Ritual', 'Essences', 'Runes', 'Abyss', 'Delirium', 'Forgemarks']) {
       try {
         const data = await loadPrices(type);
-        for (const i of data?.items || []) map[i.name.toLowerCase()] = i.value;
+        for (const i of data?.items || []) { map[i.name.toLowerCase()] = i.value; if (i.image) img[i.name.toLowerCase()] = marketImg(i.image); }
         if (type === 'Currency') map.__data = data;
       } catch { /* ohne Preise weiter */ }
     }
@@ -551,23 +556,29 @@
 
   function render() {
     if (!el) return;
-    const tools = `<div class="seg">${[['calc', L('Rechner', 'Calculator')], ['plan', L('Planer', 'Planner')], ['sim', L('Simulator', 'Simulator')]].map(([k, v]) => `<button class="${C.mode === k ? 'on' : ''}" data-action="craft-mode" data-m="${k}">${v}</button>`).join('')}</div>
+    const adv = C.adv, tools = `<div class="seg">${[[0, L('Einfach', 'Simple')], [1, L('Erweitert', 'Advanced')]].map(([k, v]) => `<button class="${!!k === !!adv ? 'on' : ''}" data-action="craft-view" data-v="${k}">${v}</button>`).join('')}</div>
+      ${adv ? `<div class="seg">${[['calc', L('Rechner', 'Calculator')], ['plan', L('Planer', 'Planner')], ['sim', L('Simulator', 'Simulator')]].map(([k, v]) => `<button class="${C.mode === k ? 'on' : ''}" data-action="craft-mode" data-m="${k}">${v}</button>`).join('')}</div>` : ''}
       <label class="cr-ilvl">${L('Item-Level', 'Item level')} <input type="number" min="1" max="100" value="${C.ilvl}" data-change="craft-ilvl"></label>
-      <button class="btn btn-sm" data-action="craft-paste">${icon('download')}${L('Item-Text einfügen', 'Paste item text')}</button>`;
+      <button class="btn btn-sm" data-action="craft-paste">${icon('download')}${adv ? L('Item-Text einfügen', 'Paste item text') : L('Item einfügen', 'Paste item')}</button>`;
     let body;
     if (C.error) body = selector() + emptyBox(L('Mod-Daten konnten nicht geladen werden', 'Could not load mod data'), `${esc(C.error)}<br><br><button class="btn btn-sm" data-action="craft-retry">${icon('refresh')}${L('Erneut versuchen', 'Try again')}</button>`, false);
     // Gruppe gewechselt, aber noch keine neue Klasse/Basis gewählt (auch nach Neuladen: „choose“ wird nicht gespeichert)
     // → nur die Auswahl zeigen, nicht die Mods des alten Items unter der neuen Gruppe
-    else if (!C.page || !C.base || C.choose || (C.cat && findCat(C.page)?.id !== C.cat)) body = selector();
+    else if (!C.page || !C.base || C.choose || (C.cat && findCat(C.page)?.id !== C.cat)) body = (adv ? '' : simpleIntro()) + selector();
     else if (C.loading || !C.data) body = selector() + `<div class="loading-box"><span class="spinner"></span>${L('Lade Mods von poe2db …', 'Loading mods from poe2db …')}</div>`;
+    else if (!adv) body = selector() + simpleView();
     else if (C.mode === 'sim') body = selector() + weightHint() + simView();
     else if (C.mode === 'plan') body = selector() + weightHint() + planView();
     else body = selector() + weightHint() + `<div class="cr-grid"><div class="cr-mods">${modList()}</div><div class="cr-side">${itemBox()}${goalBox()}${stepBox()}</div></div>`;
-    el.innerHTML = pageHead(L('Crafting', 'Crafting'), L('Chance pro Schritt aus den Mod-Gewichtungen. Gewichtungen sind Schätzungen der Community (poe2db) – die Spieldateien enthalten keine.', 'Chance per step from mod weights. Weights are community estimates (poe2db) – the game files contain none.'), tools) + body;
+    el.innerHTML = pageHead(L('Crafting', 'Crafting'), !adv ? L('Item einfügen, anklicken, was anders sein soll, und Schritte mit Chance und Kosten ablesen.', 'Paste an item, click what should be different and read the steps with chance and cost.') : L('Chance pro Schritt aus den Mod-Gewichtungen. Gewichtungen sind Schätzungen der Community (poe2db) – die Spieldateien enthalten keine.', 'Chance per step from mod weights. Weights are community estimates (poe2db) – the game files contain none.'), tools) + body;
     const s = $('#cr-search', el);
     // Nur die Liste neu zeichnen, nicht das Suchfeld (sonst geht der Listener verloren)
     if (s) s.addEventListener('input', () => { C.q = s.value; const l = $('.cr-modlist', el); if (l) l.innerHTML = modSides(); });
   }
+
+  const simpleIntro = () => `<section class="cr-card cs-intro"><div><b>${L('Item aus dem Spiel einfügen', 'Paste an item from the game')}</b>
+      <p class="muted small">${L('Im Spiel über das Item fahren, <b>Strg+C</b> drücken und hier <b>Strg+V</b>. Klasse, Grundtyp und Mods erkennt die App selbst. Oder wähle unten eine weiße Basis.', 'Hover the item in the game, press <b>Ctrl+C</b> and then <b>Ctrl+V</b> here. The app recognises class, base and mods itself. Or choose a white base below.')}</p></div>
+      <button class="btn btn-primary" data-action="craft-paste">${icon('download')}${L('Item einfügen', 'Paste item')}</button></section>`;
 
   function selector() {
     const cat = CATS.find((c) => c.id === C.cat), cl = cat?.classes.find((k) => k.page === C.page);
@@ -1215,7 +1226,7 @@
      Zustand = Seltenheit + je Ziel-Mod „fehlt / drauf / falsche Stufe“ + Anzahl unerwünschter Präfixe/Suffixe.
      Für jeden Zustand und jede Aktion (Währung + Omen, Essenz, neue Basis) sind die Übergangs-Wahrscheinlichkeiten
      aus den Gewichtungen bekannt; Wertiteration liefert die Ø-Kosten bis zum fertigen Item und die beste Aktion je Zustand.
-     Vereinfachungen: Mod-Familien unerwünschter Mods werden nicht ausgeschlossen, Omen of Whittling fehlt.
+     Vereinfachungen: Mod-Familien unerwünschter Mods werden nicht ausgeschlossen, Whittling über die Verteilung der Mod-Level.
      Desecrate: die 3 Optionen werden unabhängig gezogen; Vaal nur als letzter Schritt (Erfolg oder Neustart). */
   const PRICE_GUESS = 0.05;
   /** Preis einer Aktion; fehlt er bei poe.ninja, wird ein kleiner Schätzwert genommen (und gemerkt) */
@@ -1228,7 +1239,8 @@
   };
   const modName = (g) => short(g.key.split('|').slice(2).join('|'));
 
-  function planModel() {
+  function planModel(quick = false) {
+    const clean = quick ? C.clean : [0, 0, 0];
     const G = Object.keys(C.targets).map((k) => C.groups.find((g) => g.key === k)).filter(Boolean);
     const CAP = C.cap, tab = {};
     // Gewichte je Mindest-Stufe: Ziel-Gruppen einzeln (ent), Rest als „unerwünscht“ je Seite (bad).
@@ -1257,7 +1269,7 @@
     //          c: 1 = corrupted (dann nur noch „fertig“ G oder „verloren“ X)}
     // f: '' | 't' ein fertiger Ziel-Mod ist fractured | 'b<seite>' ein unerwünschter ist fractured; q: Katalysator-Qualität noch drauf
     // k: '' | 'j<n>' Ziel n ist der Crafted-Mod | 'b<seite>' ein unerwünschter (andere Fassung einer Emotion); f kann auch 'j<n>' sein (Contempt)
-    const key = (s) => (s.c ? (s.st.every((v) => v === 1) ? 'G' : 'X') : s.r + '|' + s.st.join('') + '|' + s.b[1] + s.b[2] + '|' + s.d + '|' + (s.f || '') + (s.q ? 'q' : '') + (s.k ? 'k' + s.k : ''));
+    const key = (s) => (s.c ? (s.st.every((v) => v === 1) ? 'G' : 'X') : s.r + '|' + s.st.join('') + '|' + s.b[1] + s.b[2] + '|' + s.d + '|' + (s.f || '') + (s.q ? 'q' : '') + (s.k ? 'k' + s.k : '') + (s.own ? '!' : ''));
     const occ = (s, gen) => s.b[gen] + s.st.reduce((n, v, j) => n + (v && G[j].gen === gen ? 1 : 0), 0);
     const total = (s) => occ(s, 1) + occ(s, 2);
     const withSt = (s, j, v, r) => { const st = [...s.st]; st[j] = v; return { r, st, b: s.b, d: s.d, f: s.f, q: s.q, k: s.k === 'j' + j ? '' : s.k }; };
@@ -1281,7 +1293,7 @@
           else items.push([withSt(s, j, 2, r2), e.all]);
         }
         for (const gen of [1, 2]) if ((!side || side === gen) && room(gen) && bad[gen]) { tot += bad[gen]; items.push([withBad(s, gen, 1, r2), bad[gen]]); }
-        if (!tot) { if (strict) return null; out.push({ s: { ...s, r: r2 }, p }); continue; }
+        if (!tot) { if (strict) return null; out.push({ s: { ...s, r: r2, own: undefined }, p }); continue; }
         for (const [s2, w] of items) out.push({ s: s2, p: p * w / tot });
       }
       return merge(out);
@@ -1415,19 +1427,28 @@
       return homogTabs.get(k);
     };
     const catTab = C.catal ? buildTab(0, null, (g) => (catHit(g) ? CAT_MULT : 1)) : null;
-    // Whittling: entfernt den Mod mit dem niedrigsten Level – geschätzt über das Ø-Level (Ziel-Stufen, falsche Stufen, unerwünschte je Seite)
-    const LVA = G.map((g, j) => tab[0].ent.find((e) => e.tj === j)?.lvA || 99), LVW = G.map((g, j) => tab[0].ent.find((e) => e.tj === j)?.lvW || 0);
-    function whittle(s) {
-      let best = null;
-      const h1 = s.st.filter((v, j) => v === 1 && G[j].gen <= 2).length;
-      s.st.forEach((v, j) => {
-        if (!v || G[j].gen > 2 || (v === 1 && s.f === 't' && h1 === 1) || s.f === 'j' + j) return;
-        const lv = v === 1 ? LVA[j] : LVW[j];
-        if (!best || lv < best.lv) best = { lv, s: { ...withSt(s, j, 0, s.r), d: v === 1 && s.d === 't' && h1 === 1 ? '' : s.d } };
-      });
-      for (const gen of [1, 2]) if (s.b[gen] - (s.f === 'b' + gen ? 1 : 0) > 0 && (!best || tab[0].lvB[gen] <= best.lv))
-        best = { lv: tab[0].lvB[gen], s: { ...withBad(s, gen, -1, s.r), d: s.d === 'b' + gen && s.b[gen] === 1 ? '' : s.d, k: s.k === 'b' + gen && s.b[gen] === 1 ? '' : s.k } };
-      return best && [{ s: best.s, p: 1 }];
+    // Whittling entfernt den Mod mit dem niedrigsten Level. Der Zustand kennt die Level nicht → Verteilung je Sorte (fertiges Ziel, falsche Stufe,
+    // unerwünscht je Seite; Letztere ab ml, weil sie meist vom vorigen Whittling-Chaos stammen). Beim eingetragenen Item (s.own) sind sie bekannt.
+    const spread = (list) => { const m = new Map(); let n = 0; for (const [lv, w] of list) { m.set(lv, (m.get(lv) || 0) + w); n += w; } return n ? [...m].map(([lv, w]) => [lv, w / n]).sort((x, y) => x[0] - y[0]) : [[1, 1]]; };
+    const can = (t) => t.w && live(t) && t.lvl <= C.ilvl;
+    const lvGood = G.map((g) => spread(g.tiers.filter((t) => t.tier <= C.targets[g.key] && t.lvl <= C.ilvl).map((t) => [t.lvl, t.w || 1])));
+    const lvPoor = G.map((g) => spread(g.tiers.filter((t) => can(t) && t.tier > C.targets[g.key]).map((t) => [t.lvl, t.w])));
+    const lvBad = {}, badAt = (gen, ml) => (lvBad[gen + '|' + ml] ??= spread(C.groups.filter((g) => g.gen === gen && !G.includes(g)).flatMap((g) => g.tiers.filter((t) => can(t) && t.lvl >= ml).map((t) => [t.lvl, t.w]))));
+    /** Chance, dass jeder der Mods den niedrigsten Level hat (gleiche Level: geteilt) */
+    const lowest = (ds) => ds.map((d, x) => d.reduce((sum, [lv, p]) => sum + p * ds.reduce((q, e, y) => (y === x ? q : q * e.reduce((v, [l2, p2]) => v + (l2 > lv ? p2 : l2 === lv ? p2 / 2 : 0), 0)), 1), 0));
+    function whittle(s, ml) {
+      const h1 = s.st.filter((v, j) => v === 1 && G[j].gen <= 2).length, c = [];
+      const gone = (j) => ({ ...withSt(s, j, 0, s.r), d: s.st[j] === 1 && s.d === 't' && h1 === 1 ? '' : s.d });
+      const less = (gen) => ({ ...withBad(s, gen, -1, s.r), d: s.d === 'b' + gen && s.b[gen] === 1 ? '' : s.d, k: s.k === 'b' + gen && s.b[gen] === 1 ? '' : s.k });
+      if (s.own) {
+        const m = s.own.filter((x) => !x.fixed), lo = Math.min(...m.map((x) => x.lvl)), last = m.filter((x) => x.lvl === lo);
+        return m.length ? merge(last.map((x) => ({ s: x.j >= 0 ? gone(x.j) : less(x.gen), p: 1 / last.length }))) : null;
+      }
+      s.st.forEach((v, j) => { if (v && G[j].gen <= 2 && !(v === 1 && s.f === 't' && h1 === 1) && s.f !== 'j' + j) c.push([v === 1 ? lvGood[j] : lvPoor[j], () => gone(j)]); });
+      for (const gen of [1, 2]) for (let x = s.b[gen] - (s.f === 'b' + gen ? 1 : 0); x > 0; x--) c.push([badAt(gen, ml), () => less(gen)]);
+      if (!c.length) return null;
+      const p = lowest(c.map((x) => x[0])), n = p.reduce((x, y) => x + y, 0);
+      return merge(c.map((x, i) => ({ s: x[1](), p: p[i] / n })).filter((o) => o.p > 1e-9));
     }
     // Putrefaction: Erfolgschance einmal per Simulation (alle Mods neu → nur vom leeren Item aus sinnvoll)
     const putr = {};
@@ -1445,7 +1466,7 @@
       if (s.c) return [];
       const one = [{ s, p: 1 }], A = [], push = (id, out) => { if (out && out.length) A.push({ id, out }); };
       const n = total(s);
-      if (C.hasVaal && JE.length === 1 && Gx.every((j) => s.st[j] === 1)) { push('vaal', vaal(s)); push('vaalc', vaal(s, true)); }
+      if (C.hasVaal && JE.length === 1 && !(clean[1] && s.b[1]) && !(clean[2] && s.b[2]) && Gx.every((j) => s.st[j] === 1)) { push('vaal', vaal(s)); push('vaalc', vaal(s, true)); }
       if (s.r === 2 && !s.d && kind) for (const [k, , lim] of BONES) {
         if ((kind === 'Cranium' && k !== 'p') || (lim.max && C.ilvl > lim.max)) continue;
         const ml = lim.min || 0;
@@ -1460,17 +1481,18 @@
         push('desxd', desecrate(s, 0, 2, '', false, true)); push('desxe', desecrate(s, 0, 0, '', true, true));
       }
       // Putrefaction: ersetzt alle Mods → Ergebnis hängt nicht vom bisherigen Item ab: fertig oder verloren (corrupted)
-      if (s.r === 2 && !s.d && !s.f && !JE.length && kind) for (const id of ['desgp', 'despp', 'desap', 'desxp']) {
+      if (s.r === 2 && !s.d && !s.f && !JE.length && kind && !clean[1] && !clean[2]) for (const id of ['desgp', 'despp', 'desap', 'desxp']) {
         if (!actById(id)) continue;
         const p = putrP(id);
         if (p > 0) push(id, [{ s: GOAL, p }, ...(p < 1 ? [{ s: DEAD, p: 1 - p }] : [])]);
       }
       // Fracturing: ein Mod wird fest – fertiger Ziel-Mod (gut), falsche Stufe eines Ziels (Ziel unerreichbar) oder unerwünschter Mod
       if (s.r === 2 && !s.f && n >= 4) {
-        const h1 = s.st.filter((v, j) => v === 1 && G[j].gen <= 2).length, h2 = s.st.filter((v, j) => v === 2 && G[j].gen <= 2).length, out = [];
-        if (h1) out.push({ s: { ...s, f: 't' }, p: h1 / n });
+        const h2 = s.st.filter((v, j) => v === 2 && G[j].gen <= 2).length, out = [];
+        // welcher Ziel-Mod fest ist, merkt sich der Planer nur bei wenigen Zielen (sonst zu viele Zustände)
+        s.st.forEach((v, j) => { if (v === 1 && G[j].gen <= 2) out.push({ s: { ...s, own: undefined, f: G.length > 4 && !s.k ? 't' : 'j' + j }, p: 1 / n }); });
         if (h2) out.push({ s: DEAD, p: h2 / n });
-        for (const gen of [1, 2]) if (s.b[gen]) out.push({ s: { ...s, f: 'b' + gen }, p: s.b[gen] / n });
+        for (const gen of [1, 2]) if (s.b[gen]) out.push({ s: { ...s, own: undefined, f: 'b' + gen }, p: s.b[gen] / n });
         push('frac', merge(out));
       }
       if (s.r && s.d && s.d[0] === 'b') push('annl', [{ s: { ...withBad(s, +s.d[1], -1, s.r), d: '' }, p: 1 }]);
@@ -1495,8 +1517,8 @@
         for (const k of [0, 1, 2]) {
           if (n < capAll(s)) { push(`exa${k}`, add(one, 2, LV.r[k], 0, true)); push(`exa${k}s`, add(one, 2, LV.r[k], 1, true)); push(`exa${k}d`, add(one, 2, LV.r[k], 2, true)); }
           if (n < capAll(s) - 1) { const d = add(one, 2, LV.r[k], 0, true); push(`exa${k}g`, d && add(d, 2, LV.r[k], 0, false)); }
-          if (n) for (const [suf, side] of [['', 0], ['s', 1], ['d', 2]]) { const d = remove(one, side); push(`cha${k}${suf}`, d && add(d, 2, LV.r[k], 0, false)); }
-          if (n) { const d = whittle(s); push(`cha${k}w`, d && add(d, 2, LV.r[k], 0, false)); }
+          if (n) for (const [suf, side] of [['', 0], ['s', 1], ['d', 2]]) { const d = remove(one, side); push(`cha${k}${suf}`, d && add(d, 2, LV.r[k], 0, true)); }   // true: rollt in dieser Stufe nichts (Juwelen), geht der Orb gar nicht
+          if (n) { const d = whittle(s, LV.r[k]); push(`cha${k}w`, d && add(d, 2, LV.r[k], 0, true)); }
         }
         if (n && n < capAll(s) && !s.b[1] && !s.b[2]) { const tb = homogTab(s); if (tb) push('exa0h', add(one, 2, 0, 0, true, tb)); }
         if (n < capAll(s) && s.q && catTab) { const d = add(one, 2, 0, 0, true, catTab); push('exa0c', d && merge(d.map((o) => ({ s: { ...o.s, q: 0 }, p: o.p })))); }
@@ -1511,29 +1533,53 @@
       }
       return A;
     }
-    return { G, key, occ, actionsOf, start: { r: 0, st: G.map(() => 0), b: [0, 0, 0], d: '', f: '', q: C.catal ? 1 : 0, k: '' }, special: G.some((g, j) => g.gen > 2 || !tab[0].ent.some((e) => e.tj === j && e.acc)) };
+    /** Zustand des eingetragenen Items */
+    const fromItem = () => {
+      if (C.corrupt) return DEAD;
+      const st = G.map(() => 0), b = [0, 0, 0];
+      let d = '', f = '', k = '';
+      const mods = [];
+      for (const i of C.mods) {
+        const t = T(i), same = G.indexOf(t.group), j = same >= 0 ? same : G.findIndex((x) => x.gen === t.gen && x.fam.some((q) => q && t.fam.includes(q)));
+        if (t.gen > 2) continue;
+        const ok = same >= 0 && t.tier <= C.targets[t.group.key], own = j >= 0 && !st[j] && (ok || i !== C.des);
+        if (own) st[j] = ok ? 1 : 2; else b[t.gen]++;
+        mods.push({ lvl: t.lvl, gen: t.gen, j: own ? j : -1, fixed: i === C.frac });
+        if (i === C.des) d = ok ? 't' : 'b' + t.gen;
+        if (i === C.frac) { if (own && !ok) return DEAD; f = own ? 'j' + j : 'b' + t.gen; }
+        if (i === C.crafted) k = own ? 'j' + j : 'b' + t.gen;
+      }
+      return { r: { normal: 0, magic: 1, rare: 2 }[C.rarity], st, b, d, f, q: C.catal ? 1 : 0, k, own: mods.length ? mods : undefined };
+    };
+    const goal = (s) => s.st.every((v) => v === 1) && !(clean[1] && s.b[1]) && !(clean[2] && s.b[2]);
+    return { G, key, occ, actionsOf, fromItem, goal, start: { r: 0, st: G.map(() => 0), b: [0, 0, 0], d: '', f: '', q: C.catal ? 1 : 0, k: '' }, special: G.some((g, j) => g.gen > 2 || !tab[0].ent.some((e) => e.tj === j && e.acc)) };
   }
 
-  /** Aufbau + Wertiteration in Häppchen; Ergebnis in C.plan */
-  function planStart() {
+  /** Aufbau + Wertiteration in Häppchen; Ergebnis in C.plan. quick = für die einfache Ansicht (C.quick): zusätzlich ab dem eingetragenen Item,
+      Klicks und neue Basen zählen beim Vergleichen als Aufwand (nicht in den Kosten), sonst rät der Plan zu tausend Versuchen für ein paar Exalted. */
+  function planStart(quick = false) {
+    const slot = quick === true ? 'quick' : 'plan', shown = () => view.type === 'craft' && el && (quick === true ? !C.adv : C.adv && C.mode === 'plan');
+    quick = quick === true;
+    const stop = (msg) => { if (quick) { C.quick = { error: msg, miss: new Set() }; render(); } else toast(msg); };
     if (!Object.keys(C.targets).length) { toast(L('Erst Ziel-Mods im Rechner festlegen.', 'Set target mods in the calculator first.')); return; }
     const f = feasibility();
     if (f && !f.ok) { toast(L('So ist das Ziel nicht möglich – siehe Hinweise.', 'The target is not possible like this – see notes.')); return; }
-    if (Object.keys(C.targets).some((k) => C.groups.find((g) => g.key === k)?.pool === 'bloodmark')) { toast(L('Bloodmark-Ziele rechnen nur Rechner und Simulator, nicht der Planer.', 'Bloodmark targets are only handled by the calculator and simulator, not the planner.')); return; }
-    if (Object.keys(C.targets).some((k) => C.groups.find((g) => g.key === k)?.gen === 6)) { toast(L('Verbesserte Verzauberungen (Orb of Sacrifice) rechnet nur der Rechner/Simulator, nicht der Planer.', 'Upgraded enchantments (Orb of Sacrifice) are only handled by the calculator/simulator, not the planner.')); return; }
+    if (Object.keys(C.targets).some((k) => C.groups.find((g) => g.key === k)?.pool === 'bloodmark')) { stop(L('Bloodmark-Ziele rechnen nur Rechner und Simulator, nicht der Planer.', 'Bloodmark targets are only handled by the calculator and simulator, not the planner.')); return; }
+    if (Object.keys(C.targets).some((k) => C.groups.find((g) => g.key === k)?.gen === 6)) { stop(L('Verbesserte Verzauberungen (Orb of Sacrifice) rechnet nur der Rechner/Simulator, nicht der Planer.', 'Upgraded enchantments (Orb of Sacrifice) are only handled by the calculator/simulator, not the planner.')); return; }
     simActs();
-    const M = planModel(), miss = new Set();
-    const baseCost = (+C.sim.baseCost || 0) + runeCost();
-    const P = C.plan = { running: true, phase: 'build', miss, baseCost, sweeps: 0 };
+    const M = planModel(quick), miss = new Set();
+    const baseCost = (quick ? C.basePrice / exRate() : +C.sim.baseCost || 0) + runeCost();
+    const P = C[slot] = { running: true, phase: 'build', miss, baseCost, sweeps: 0 };
     // Zustände per Breitensuche
     const idx = new Map(), S = [];
-    const isGoal = (s) => s.st.every((v) => v === 1);
-    const getIdx = (s) => { const k = M.key(s); let i = idx.get(k); if (i == null) { i = S.length; idx.set(k, i); S.push({ s, goal: isGoal(s), acts: null }); } return i; };
+    const EFF = quick ? 0.5 / exRate() : 0, FETCH = quick ? 5 / exRate() : 0;
+    const getIdx = (s) => { const k = M.key(s); let i = idx.get(k); if (i == null) { i = S.length; idx.set(k, i); S.push({ s, goal: M.goal(s), acts: null }); } return i; };
     getIdx(M.start);
+    const mine = quick ? getIdx(M.fromItem()) : 0;
     const price = new Map(), priceId = (id) => { if (!price.has(id)) price.set(id, planPrice(id, miss)); return price.get(id); };
     let q = 0;
     const build = () => {
-      if (C.plan !== P || !P.running) return;
+      if (C[slot] !== P || !P.running) return;
       const t0 = performance.now();
       while (q < S.length && performance.now() - t0 < 30) {
         const node = S[q], i = q++;
@@ -1542,19 +1588,23 @@
           const out = [];
           let self = 0;
           for (const o of a.out) { const j = getIdx(o.s); if (j === i) self += o.p; else out.push(j, o.p); }
-          return { id: a.id, c: priceId(a.id), out, self };
+          return { id: a.id, c: priceId(a.id) + EFF, out, self };
         }).filter((a) => a.self < 0.999999);
         if (S.length > 60000) { P.running = false; P.error = L('Zu viele Zustände – weniger Ziel-Mods wählen.', 'Too many states – choose fewer target mods.'); break; }
       }
       P.states = S.length;
       if (q < S.length && P.running) { setTimeout(build, 0); return; }
       if (P.running) { P.phase = 'solve'; setTimeout(solve, 0); }
-      if (view.type === 'craft' && C.mode === 'plan' && el) render();
+      if (shown()) render();
     };
-    // Policy-Iteration: Strategie exakt bewerten (lineares Gleichungssystem, „neue Basis“ = Kante zum Start),
+    // Policy-Iteration: Strategie exakt bewerten,
     // dann in jedem Zustand die beste Aktion wählen – bis sich nichts mehr ändert.
+    const LOST = 1000;   // Item verloren und von vorn nicht machbar: zählt so viel, dass der Plan zuerst die Erfolgschance sucht
     let rows = null, R = null, pol = null, sol = null;
-    const Vof = (j) => (rows[j] >= 0 ? sol[rows[j]][0] : 0);
+    // Wert eines Zustands = Kosten bis fertig oder aufgegeben + Chance auf „aufgegeben“ × Kosten eines Neuanfangs (W)
+    let W = 0;
+    const Vof = (j) => (rows[j] >= 0 ? sol[rows[j]][0] + (1 - sol[rows[j]][1]) * W : 0);
+    const weigh = () => { const z = sol[rows[0]], b = baseCost + FETCH; W = P.lost ? LOST : b + (z[0] + (1 - z[1]) * b) / z[1]; };
     const initial = (i) => {
       const acts = S[i].acts, want = [['alc', 'tra0'], ['reg0', 'aug0'], ['exa0', 'cha0']][S[i].s.r];
       for (const w of want) { const k = acts.findIndex((a) => a.id === w); if (k >= 0) return k; }
@@ -1586,27 +1636,128 @@
       }
       return B;
     };
+    /** Strategie exakt bewerten. Pro Zeile: Spalte 0 = Kosten und 1 = Erfolgschance, bis das Item fertig ist oder aufgegeben wird, danach je Aktion der Verbrauch.
+        Die Zustände zerfallen in Gruppen, die sich gegenseitig erreichen (Tarjan) – nur jede Gruppe für sich ist ein Gleichungssystem. */
     const evaluate = (extra = []) => {
-      const n = R.length, k = 1 + extra.length;
-      const A = R.map(() => new Float64Array(n)), B = R.map(() => new Float64Array(k));
-      R.forEach((i, r) => {
-        A[r][r] = 1;
-        const a = pol[i] >= 0 ? S[i].acts[pol[i]] : null;
-        if (!a) { A[r][rows[0]] -= 1; B[r][0] = baseCost; extra.forEach((id, e) => { if (id === 'restart') B[r][1 + e] = 1; }); return; }
-        A[r][r] -= a.self;
-        for (let o = 0; o < a.out.length; o += 2) { const c = rows[a.out[o]]; if (c >= 0) A[r][c] -= a.out[o + 1]; }
-        B[r][0] = a.c;
-        extra.forEach((id, e) => { if (id === a.id) B[r][1 + e] = 1; });
-      });
-      return gauss(A, B);
+      const n = R.length, k = 2 + extra.length, X = R.map(() => new Float64Array(k)), col = new Map(extra.map((id, e) => [id, 2 + e]));
+      const act = R.map((i) => (pol[i] >= 0 ? S[i].acts[pol[i]] : null));
+      const num = new Int32Array(n).fill(-1), low = new Int32Array(n), part = new Int32Array(n).fill(-1), loc = new Int32Array(n), pile = [], path = [], at = [];
+      let count = 0, parts = 0;
+      // große Gruppen: BiCGSTAB (nur die vorhandenen Übergänge, Gauß-Seidel als Vorstufe) statt voller Matrix; kommt es nicht an, rechnet gauss()
+      const settle = (list) => {
+        const m = list.length, at = new Int32Array(m + 1), to = [], val = [], diag = new Float64Array(m), rhs = Array.from({ length: k }, () => new Float64Array(m));
+        list.forEach((q, i) => { loc[q] = i; });
+        list.forEach((q, i) => {
+          const a = act[q];
+          diag[i] = a ? 1 - a.self : 1;
+          if (a) {
+            rhs[0][i] = a.c;
+            if (col.has(a.id)) rhs[col.get(a.id)][i] = 1;
+            for (let o = 0; o < a.out.length; o += 2) {
+              const c = rows[a.out[o]], p = a.out[o + 1];
+              if (c < 0) rhs[1][i] += p;
+              else if (part[c] !== part[q]) for (let x = 0; x < k; x++) rhs[x][i] += p * X[c][x];
+              else if (c === q) diag[i] -= p;
+              else { to.push(loc[c]); val.push(p); }
+            }
+          }
+          at[i + 1] = to.length;
+        });
+        const T2 = Int32Array.from(to), V2 = Float64Array.from(val);
+        const mul = (x, y) => { for (let i = 0; i < m; i++) { let v = diag[i] * x[i]; for (let o = at[i]; o < at[i + 1]; o++) v -= V2[o] * x[T2[o]]; y[i] = v; } };
+        const pre = (x, y) => { for (let i = 0; i < m; i++) { let v = x[i]; for (let o = at[i]; o < at[i + 1]; o++) if (T2[o] < i) v += V2[o] * y[T2[o]]; y[i] = v / diag[i]; } };
+        const dot = (x, y) => { let v = 0; for (let i = 0; i < m; i++) v += x[i] * y[i]; return v; };
+        const found = [];
+        for (const b of rhs) {
+          const x = new Float64Array(m), r = b.slice(), size = Math.sqrt(dot(b, b));
+          if (!size) { found.push(x); continue; }
+          let ok = false;
+          // Neustart mit dem echten Rest, falls sich das Verfahren festläuft
+          for (let turn = 0; turn < 12 && !ok; turn++) {
+            const r0 = r.slice(), p = r.slice(), v = new Float64Array(m), t = new Float64Array(m), ph = new Float64Array(m), sh = new Float64Array(m);
+            let rho = dot(r0, r);
+            for (let n2 = 0; n2 < 400; n2++) {
+              pre(p, ph); mul(ph, v);
+              const al = rho / dot(r0, v);
+              if (!Number.isFinite(al)) break;
+              for (let i = 0; i < m; i++) r[i] -= al * v[i];
+              pre(r, sh); mul(sh, t);
+              const om = dot(t, r) / (dot(t, t) || 1);
+              for (let i = 0; i < m; i++) { x[i] += al * ph[i] + om * sh[i]; r[i] -= om * t[i]; }
+              if (Math.sqrt(dot(r, r)) < 1e-13 * size) break;
+              const next = dot(r0, r), be = (next / rho) * (al / om);
+              if (!Number.isFinite(be)) break;
+              rho = next;
+              for (let i = 0; i < m; i++) p[i] = r[i] + be * (p[i] - om * v[i]);
+            }
+            mul(x, r);
+            for (let i = 0; i < m; i++) r[i] = b[i] - r[i];
+            ok = Math.sqrt(dot(r, r)) < 1e-11 * size;
+          }
+          if (!ok || x.some((v) => !(v > -1e-6))) return false;
+          found.push(x);
+        }
+        list.forEach((q, i) => { for (let x = 0; x < k; x++) X[q][x] = found[x][i]; });
+        return true;
+      };
+      const close = (list) => {
+        if (list.length > 300 && settle(list)) return;
+        const A = list.map(() => new Float64Array(list.length)), B = list.map(() => new Float64Array(k));
+        list.forEach((q, m) => { loc[q] = m; });
+        list.forEach((q, m) => {
+          const a = act[q];
+          A[m][m] = 1;
+          if (!a) return;
+          A[m][m] -= a.self; B[m][0] = a.c;
+          if (col.has(a.id)) B[m][col.get(a.id)] = 1;
+          for (let o = 0; o < a.out.length; o += 2) {
+            const c = rows[a.out[o]], p = a.out[o + 1];
+            if (c < 0) B[m][1] += p;
+            else if (part[c] === part[q]) A[m][loc[c]] -= p;
+            else for (let x = 0; x < k; x++) B[m][x] += p * X[c][x];
+          }
+        });
+        gauss(A, B);
+        list.forEach((q, m) => { X[q] = B[m]; });
+      };
+      for (let root = 0; root < n; root++) {
+        if (num[root] >= 0) continue;
+        path.push(root); at.push(0); num[root] = low[root] = count++; pile.push(root);
+        while (path.length) {
+          const q = path[path.length - 1], out = act[q]?.out || [], o = at[at.length - 1];
+          if (o < out.length) {
+            at[at.length - 1] += 2;
+            const c = rows[out[o]];
+            if (c < 0) continue;
+            if (num[c] < 0) { num[c] = low[c] = count++; pile.push(c); path.push(c); at.push(0); }
+            else if (part[c] < 0) low[q] = Math.min(low[q], num[c]);
+            continue;
+          }
+          path.pop(); at.pop();
+          if (path.length) low[path[path.length - 1]] = Math.min(low[path[path.length - 1]], low[q]);
+          if (low[q] === num[q]) {
+            const list = [];
+            let c;
+            do { c = pile.pop(); part[c] = parts; list.push(c); } while (c !== q);
+            parts++;
+            close(list);
+          }
+        }
+      }
+      return X;
+    };
+    /** Verbrauch ab Zustand i bis zum fertigen Item (mit Neuanfängen; 'restart' = Zahl neuer Basen); once = nur bis fertig oder aufgegeben */
+    const usesOf = (ids, i, once = false) => {
+      const v = sol[rows[i]], z = sol[rows[0]], again = once ? 0 : (1 - v[1]) / z[1];
+      return [...ids.map((id, e) => ({ id, n: v[2 + e] + again * z[2 + e] })), { id: 'restart', n: once ? 1 - v[1] : again }].filter((u) => u.n > 1e-9);
     };
     const solve = () => {
-      if (C.plan !== P || !P.running) return;
+      if (C[slot] !== P || !P.running) return;
       if (!rows) {
         rows = new Int32Array(S.length).fill(-1); R = [];
         S.forEach((x, i) => { if (!x.goal) { rows[i] = R.length; R.push(i); } });
         pol = new Int32Array(S.length).fill(-1);
-        if (M.special) {
+        if (M.special || quick) {
           // Ziele, die nicht zufällig rollen (Emotion, Geburt, Essenz, Desecrate, Vaal): Start-Strategie rückwärts vom Ziel aus – sie kommt sicher irgendwann an
           const back = S.map(() => []), dist = new Int32Array(S.length).fill(-1), queue = [];
           for (const i of R) S[i].acts.forEach((a, k) => { for (let o = 0; o < a.out.length; o += 2) back[a.out[o]].push(i, k); });
@@ -1615,33 +1766,42 @@
             const j = queue[h], b = back[j];
             for (let o = 0; o < b.length; o += 2) if (dist[b[o]] < 0) { dist[b[o]] = dist[j] + 1; pol[b[o]] = b[o + 1]; queue.push(b[o]); }
           }
-          if (dist[0] < 0) { P.running = false; P.error = L('Dieses Ziel ist von einem neuen Item aus nicht erreichbar.', 'This target can’t be reached from a new item.'); render(); return; }
+          // Anfang: nur dem kürzesten Weg folgen, überall sonst neu anfangen – das rechnet sich schnell und genau, verbessert wird danach
+          const keep = new Set();
+          for (const from of [0, mine]) for (let i = from; dist[i] > 0 && !keep.has(i);) {
+            keep.add(i);
+            const o = S[i].acts[pol[i]].out;
+            for (let x = 0; x < o.length; x += 2) if (dist[o[x]] >= 0 && dist[o[x]] < dist[i]) { i = o[x]; break; }
+          }
+          for (const i of R) if (!keep.has(i)) pol[i] = -1;
+          P.lost = quick && dist[0] < 0;
+          if (quick ? dist[mine] < 0 : dist[0] < 0) { P.running = false; P.error = quick ? L('Mit diesem Item geht das nicht: Ein fester oder gesperrter Mod steht im Weg.', 'Not possible with this item: a fixed or locked mod is in the way.') : L('Dieses Ziel ist von einem neuen Item aus nicht erreichbar.', 'This target can’t be reached from a new item.'); render(); return; }
         } else for (const i of R) pol[i] = initial(i);
         P.sweeps = 0;
       }
-      sol = evaluate();
+      sol = evaluate(); weigh();
       P.sweeps++;
       let changed = false;
       for (const i of R) {
         const acts = S[i].acts, vi = Vof(i);
         const q = (a) => { let v = a.c + a.self * vi; for (let o = 0; o < a.out.length; o += 2) v += a.out[o + 1] * Vof(a.out[o]); return v; };
-        const restartV = i ? baseCost + Vof(0) : Infinity;
+        const restartV = i || P.lost ? W : Infinity;
         let best = restartV, bp = -1;
         for (let a = 0; a < acts.length; a++) { const v = q(acts[a]); if (v < best) { best = v; bp = a; } }
         const cur = pol[i] >= 0 ? q(acts[pol[i]]) : restartV;
         if (best < cur * (1 - 1e-9) && bp !== pol[i]) { pol[i] = bp; changed = true; }
       }
       if (!changed || P.sweeps > 80 || !Number.isFinite(Vof(0))) { finish(); return; }
-      if (view.type === 'craft' && C.mode === 'plan' && el) render();
+      if (shown()) render();
       setTimeout(solve, 0);
     };
     // Ergebnis: Ø-Kosten, Ø-Verbrauch je Aktion (gleiches Gleichungssystem), häufigste Zustände
     const finish = () => {
-      const ids = [...new Set(R.filter((i) => pol[i] >= 0).map((i) => S[i].acts[pol[i]].id)), 'restart'];
-      sol = evaluate(ids);
-      const top = sol[rows[0]];
-      P.use = ids.map((id, e) => ({ id, n: top[1 + e] })).filter((v) => v.n > 1e-9);
-      P.cost = baseCost + top[0];
+      const ids = [...new Set(R.filter((i) => pol[i] >= 0).map((i) => S[i].acts[pol[i]].id))];
+      sol = evaluate(ids); weigh();
+      if (quick) { quickDone(ids); return; }
+      P.use = usesOf(ids, 0);
+      P.cost = baseCost + Vof(0);
       P.bases = 1 + (P.use.find((v) => v.id === 'restart')?.n || 0);
       P.use = P.use.filter((v) => v.id !== 'restart');
       P.actions = P.use.reduce((x, v) => x + v.n, 0);
@@ -1665,11 +1825,51 @@
         .map((x) => ({ s: S[x].s, v: visits[x], id: pol[x] >= 0 ? S[x].acts[pol[x]].id : 'restart', cost: Vof(x) }))
         .sort((a, b) => b.v - a.v).slice(0, 14).sort((a, b) => a.s.r - b.s.r || b.v - a.v);
       P.G = M.G; P.running = false; P.phase = 'done';
-      if (view.type === 'craft' && C.mode === 'plan' && el) render();
+      if (shown()) render();
+    };
+    /** Ergebnis der einfachen Ansicht: Kosten, Verbrauch und wahrscheinlichster Weg ab diesem Item und ab weißer Basis */
+    const quickDone = (ids) => {
+      const money = (use) => use.reduce((x, u) => x + u.n * (u.id === 'restart' ? baseCost : planPrice(u.id)), 0);
+      const count = (use) => use.find((u) => u.id === 'restart')?.n || 0;
+      const act = (i) => (S[i].goal ? 'done' : pol[i] >= 0 ? S[i].acts[pol[i]].id : 'restart');
+      const walk = (i) => {
+        const out = [], seen = new Set();
+        while (!S[i].goal && out.length < 14 && !seen.has(i)) {
+          seen.add(i);
+          if (pol[i] < 0) { out.push({ id: 'restart', gains: [], miss: [], hit: 1 }); break; }
+          const a = S[i].acts[pol[i]], s = S[i].s, to = [];
+          for (let o = 0; o < a.out.length; o += 2) to.push({ j: a.out[o], p: a.out[o + 1] });
+          let good = to.filter((x) => (S[x.j].goal || pol[x.j] >= 0) && Vof(x.j) < Vof(i) - 1e-12);
+          if (!good.length) good = [to.reduce((x, y) => (y.p > x.p ? y : x))];
+          const next = good.reduce((x, y) => (y.p > x.p ? y : x)), hit = good.reduce((x, y) => x + y.p, 0);
+          const gains = M.G.map((g, j) => ({ j, p: s.st[j] === 1 ? 0 : to.reduce((x, y) => x + (S[y.j].s.st[j] === 1 ? y.p : 0), 0) })).filter((g) => g.p > 1e-9);
+          const by = new Map();
+          if (a.self > 1e-9) by.set(a.id, a.self);
+          for (const x of to) if (!good.includes(x)) by.set(act(x.j), (by.get(act(x.j)) || 0) + x.p);
+          const n = S[next.j].s, less = M.occ(n, 1) + M.occ(n, 2) - M.occ(s, 1) - M.occ(s, 2);
+          const what = n.f && !s.f ? L('Macht einen Mod fest.', 'Locks a mod.') : less < 0 ? L('Entfernt einen Mod, den du nicht willst.', 'Removes a mod you don’t want.') : n.r > s.r ? (n.r === 1 ? L('Macht das Item magisch.', 'Makes the item magic.') : L('Macht das Item selten.', 'Makes the item rare.')) : L('Füllt einen Platz mit irgendeinem Mod.', 'Fills a slot with any mod.');
+          out.push({ id: a.id, hit, gains, what, tries: 1 / Math.max(1e-12, 1 - (by.get(a.id) || 0)), miss: [...by].map(([id, p]) => ({ id, p })).sort((x, y) => y.p - x.p) });
+          i = next.j;
+        }
+        return out;
+      };
+      if (!P.lost) { const use = usesOf(ids, 0); P.fresh = { use, cost: baseCost + money(use), bases: 1 + count(use), steps: walk(0) }; }
+      if (mine) {
+        const one = usesOf(ids, mine, true), use = P.lost ? one : usesOf(ids, mine);
+        P.mine = { use, cost: money(P.lost ? use.filter((u) => u.id !== 'restart') : use), ok: 1 - count(one), once: money(one.filter((u) => u.id !== 'restart')), steps: walk(mine) };
+      }
+      P.G = M.G; P.running = false; P.phase = 'done';
+      if (shown()) render();
     };
     render();
     setTimeout(build, 0);
   }
+
+  /** Erklärungen zu besonderen Schritten */
+  const useNotes = (use) => `${use.some((u) => /^des/.test(u.id)) ? `<p class="cr-guide-pre">${L('<b>Desecrate</b>: Knochen auf das Item, dann am <b>Well of Souls</b> aufdecken und den Ziel-Mod wählen, falls er angeboten wird – sonst irgendeine Option. Ein Item kann nur einen Desecrated-Mod haben; <b>Omen of Light</b> + Annulment entfernt genau diesen wieder.', '<b>Desecrate</b>: use the bone on the item, then reveal at the <b>Well of Souls</b> and pick the target mod if it is offered – otherwise any option. An item can only have one desecrated mod; <b>Omen of Light</b> + Annulment removes exactly that one.')}</p>` : ''}
+          ${use.some((u) => /^emo/.test(u.id)) ? `<p class="cr-guide-pre">${L('<b>Liquid Emotion</b>: entfernt einen zufälligen Mod und fügt den garantierten Crafted-Mod hinzu. Ein Juwel kann nur einen Crafted-Mod haben.', '<b>Liquid Emotion</b>: removes a random mod and adds the guaranteed crafted mod. A jewel can only have one crafted mod.')}</p>` : ''}
+          ${use.some((u) => /^gen/.test(u.id)) ? `<p class="cr-guide-pre">${L(`<b>Genesis Tree</b>: das Item kommt aus einem ${wombgift()}. „Neue Basis“ heißt hier: neuer Wombgift. Annahmen: ${GEN_MODS} Mods bei der Geburt, alle Stufen dieser Mods gleich wahrscheinlich.`, `<b>Genesis Tree</b>: the item comes from a ${wombgift()}. “New base” means a new wombgift here. Assumptions: ${GEN_MODS} mods at birth, all tiers of these mods equally likely.`)}</p>` : ''}
+          ${use.some((u) => u.id === 'vaal') ? `<p class="cr-guide-pre">${L('<b>Vaal Orb</b> erst, wenn alles andere stimmt: nur 1 von 4 Ausgängen gibt eine Verzauberung, 1 von 4 würfelt bis zu 3 Mods neu – danach ist das Item unveränderbar. Ging es schief, neue Basis.', 'Use the <b>Vaal Orb</b> only once everything else is done: just 1 in 4 outcomes adds an enchantment, 1 in 4 rerolls up to 3 mods – afterwards the item can’t be changed. If it fails, take a new base.')}</p>` : ''}`;
 
   function planView() {
     const tg = Object.keys(C.targets).map((k) => C.groups.find((g) => g.key === k)).filter(Boolean);
@@ -1704,10 +1904,7 @@
             ${P.rows.map((r) => `<tr><td>${stDesc(r.s)}</td><td><b>${esc(actName(r.id))}</b></td><td class="num muted">${r.cost > 1e6 ? '–' : fmtPrice(r.cost)}</td></tr>`).join('')}
           </tbody></table></div>
           <p class="muted small">${L('Die häufigsten Situationen; seltene Zustände nicht gezeigt. Fertig, sobald alle Ziel-Mods drauf sind.', 'The most common situations; rare states not shown. Done once all target mods are on it.')}</p>
-          ${P.use.some((u) => /^des/.test(u.id)) ? `<p class="cr-guide-pre">${L('<b>Desecrate</b>: Knochen auf das Item, dann am <b>Well of Souls</b> aufdecken und den Ziel-Mod wählen, falls er angeboten wird – sonst irgendeine Option. Ein Item kann nur einen Desecrated-Mod haben; <b>Omen of Light</b> + Annulment entfernt genau diesen wieder.', '<b>Desecrate</b>: use the bone on the item, then reveal at the <b>Well of Souls</b> and pick the target mod if it is offered – otherwise any option. An item can only have one desecrated mod; <b>Omen of Light</b> + Annulment removes exactly that one.')}</p>` : ''}
-          ${P.use.some((u) => /^emo/.test(u.id)) ? `<p class="cr-guide-pre">${L('<b>Liquid Emotion</b>: entfernt einen zufälligen Mod und fügt den garantierten Crafted-Mod hinzu. Ein Juwel kann nur einen Crafted-Mod haben.', '<b>Liquid Emotion</b>: removes a random mod and adds the guaranteed crafted mod. A jewel can only have one crafted mod.')}</p>` : ''}
-          ${P.use.some((u) => /^gen/.test(u.id)) ? `<p class="cr-guide-pre">${L(`<b>Genesis Tree</b>: das Item kommt aus einem ${wombgift()}. „Neue Basis“ heißt hier: neuer Wombgift. Annahmen: ${GEN_MODS} Mods bei der Geburt, alle Stufen dieser Mods gleich wahrscheinlich.`, `<b>Genesis Tree</b>: the item comes from a ${wombgift()}. “New base” means a new wombgift here. Assumptions: ${GEN_MODS} mods at birth, all tiers of these mods equally likely.`)}</p>` : ''}
-          ${P.use.some((u) => u.id === 'vaal') ? `<p class="cr-guide-pre">${L('<b>Vaal Orb</b> erst, wenn alles andere stimmt: nur 1 von 4 Ausgängen gibt eine Verzauberung, 1 von 4 würfelt bis zu 3 Mods neu – danach ist das Item unveränderbar. Ging es schief, neue Basis.', 'Use the <b>Vaal Orb</b> only once everything else is done: just 1 in 4 outcomes adds an enchantment, 1 in 4 rerolls up to 3 mods – afterwards the item can’t be changed. If it fails, take a new base.')}</p>` : ''}
+          ${useNotes(P.use)}
           <table class="cr-steps"><thead><tr><th>${L('Verbrauch pro fertigem Item', 'Used per finished item')}</th><th class="num">Ø</th><th class="num">${L('Preis', 'Price')}</th></tr></thead><tbody>
             ${P.use.filter((u) => u.id !== 'restart').sort((a, b) => b.n - a.n).slice(0, 10).map((u) => `<tr><td>${esc(actName(u.id))}</td><td class="num">${num(u.n, u.n < 10 ? 2 : 0)}</td><td class="num muted">${fmtPrice(planPrice(u.id) * u.n)}</td></tr>`).join('')}
             ${P.baseCost ? `<tr><td>${L('Basen', 'Bases')}${C.rune ? ` + ${esc(RUNES[C.rune].name)} + Artificer's Orb` : ''}</td><td class="num">${num(P.bases, 2)}</td><td class="num muted">${fmtPrice(P.baseCost * P.bases)}</td></tr>` : ''}
@@ -1843,6 +2040,184 @@
     autoFocus($('#cr-fcode', m));
   }
 
+  /* ---------------------------------------------------------- Einfache Ansicht
+     Wie „Craft it yourself“ in AffixSmith: Item einfügen, am Item anklicken, was anders sein soll, Schritte ablesen.
+     Item und Ziel sind dieselben wie in der erweiterten Ansicht (C.mods, C.targets); behalten = Ziel-Mod, der schon drauf ist.
+     C.clean[Seite] = dort darf am Ende kein unerwünschter Mod mehr sein. Gerechnet wird mit dem Planer (C.quick), von selbst nach jeder Änderung. */
+  const ownBase = () => (ITEMDB?.bases || []).find((b) => b[0] === C.base);
+  const goalMet = () => { const got = hits(C.mods); return Object.keys(C.targets).every((k) => got.has(k)) && [1, 2].every((g) => !C.clean[g] || !C.mods.some((i) => T(i).gen === g && !got.has(T(i).key))); };
+  const goalFromItem = () => {
+    C.targets = {}; C.clean = [0, 0, 0]; C.edited = false; C.sOpen = '';
+    for (const i of C.mods) if (isEx(i)) C.targets[T(i).key] = T(i).tier;
+  };
+  /** Geht der Mod ohne Zufall? Günstigste Essenz/Emotion dafür */
+  const sureWay = (g, min) => [...C.essences, ...C.emotions].filter((e) => e.alts.some((t) => t.group === g && t.tier <= min && t.lvl <= C.ilvl))
+    .map((e) => ({ e, p: priceOf([e.name]) })).sort((a, b) => (a.p ?? 1e9) - (b.p ?? 1e9))[0];
+  const howTo = (g) => (RUNES[g.pool] ? L(`mit ${RUNES[g.pool].name}`, `with ${RUNES[g.pool].name}`) : g.pool === 'desecrated' ? L('nur per Knochen (Desecrate)', 'only via bones (Desecrate)')
+    : g.pool === 'breach_otherworldly' ? L('nur per Altered Collarbone', 'only via Altered Collarbone') : GENESIS[g.pool] ? L('nur am Genesis Tree', 'only from the Genesis Tree') : '');
+
+  function simpleRun() {
+    const sig = JSON.stringify([C.page, C.ilvl, C.rune, C.catal, C.targets, C.clean, C.rarity, C.mods, C.des, C.frac, C.crafted, C.corrupt, C.basePrice]);
+    if (C.quickSig === sig) return;
+    C.quickSig = sig; C.quick = null;
+    clearTimeout(C.quickTimer);
+    if (!Object.keys(C.targets).length || goalMet() || !feasibility()?.ok) return;
+    C.quick = { running: true };
+    C.quickTimer = setTimeout(() => prices().then(() => { if (C.quickSig === sig) planStart(true); }), 200);
+  }
+
+  function simpleView() {
+    simpleRun();
+    return `<div class="cs-grid"><div class="cs-left">${simpleItem()}</div><div class="cs-right">${simpleResult()}</div></div>`;
+  }
+
+  function simpleItem() {
+    const got = hits(C.mods), empty = !C.mods.length;
+    const tierPick = (g, min) => `<label class="cs-tier">${L('mindestens', 'at least')} <select class="select select-sm" data-change="cs-tier" data-key="${esc(g.key)}">
+      ${g.tiers.filter((t) => t.lvl <= C.ilvl || t.tier === min).map((t) => `<option value="${t.tier}" ${t.tier === min ? 'selected' : ''}>T${t.tier} · ${esc(t.text)}</option>`).join('')}</select></label>`;
+    const btn = (op, key, label, ic, cls = '') => `<button class="btn btn-sm ${cls}" data-action="cs-do" data-op="${op}" data-key="${esc(key)}">${icon(ic)}${label}</button>`;
+    const row = (id, gen, cls, text, state, acts, extra = '') => `<li class="cs-mod ${cls} ${C.sOpen === id ? 'open' : ''}">
+      <button class="cs-main" data-action="cs-open" data-id="${esc(id)}" aria-expanded="${C.sOpen === id}"><span class="cr-side-tag">${gen === 1 ? 'P' : 'S'}</span><span class="cs-t">${esc(text)}${extra}</span><span class="cs-s">${state}</span>${icon(C.sOpen === id ? 'caretDown' : 'right')}</button>
+      ${C.sOpen === id ? `<div class="cs-acts">${acts}</div>` : ''}</li>`;
+    const side = (gen) => {
+      const wants = Object.keys(C.targets).map((k) => C.groups.find((g) => g.key === k)).filter((g) => g?.gen === gen);
+      const cap = C.cap + (wants.length || C.mods.length ? [...Object.keys(C.targets).map((k) => C.groups.find((g) => g.key === k)?.tiers[0].extra), ...C.mods.map((i) => T(i).extra)].includes(gen) ? 1 : 0 : 0);
+      const rows = C.mods.filter((i) => T(i).gen === gen).map((i) => {
+        const t = T(i), g = t.group, min = C.targets[t.key], fixed = i === C.frac;
+        const tags = (i === C.des ? ' <span class="cr-tag des">Desecrated</span>' : '') + (fixed ? ' <span class="cr-tag frac">Fractured</span>' : '') + (i === C.crafted ? ' <span class="cr-tag">Crafted</span>' : '');
+        const swap = wants.length - (min ? 1 : 0) < cap ? btn('swap', g.key, L('Ersetzen', 'Replace'), 'refresh') : '';
+        if (min && got.has(t.key)) return row('m' + i, gen, 'keep', C.texts?.[i] || t.text, `T${t.tier} · ${L('bleibt', 'keep')}`, fixed ? `<span class="muted small">${L('Fractured: dieser Mod lässt sich nicht ändern.', 'Fractured: this mod can’t be changed.')}</span>` : tierPick(g, min) + swap + btn('drop', g.key, L('Entfernen', 'Remove'), 'trash'), tags);
+        if (min) return row('m' + i, gen, 'up', C.texts?.[i] || t.text, `T${t.tier} → T${min}${min > 1 ? '+' : ''}`, tierPick(g, min) + swap + btn('drop', g.key, L('Entfernen', 'Remove'), 'trash'), tags);
+        return row('m' + i, gen, 'junk', C.texts?.[i] || t.text, C.clean[gen] ? L('muss weg', 'must go') : L('egal', 'not needed'), (fixed ? '' : btn(C.clean[gen] ? 'mess' : 'drop', g.key, C.clean[gen] ? L('Darf bleiben', 'May stay') : L('Muss weg', 'Must go'), C.clean[gen] ? 'check' : 'trash')) + (wants.length < cap && !Object.keys(C.targets).some((k) => clash([i], C.groups.find((x) => x.key === k) || t)) ? btn('keep', g.key, L('Behalten', 'Keep'), 'check') : ''), tags);
+      });
+      const news = wants.filter((g) => !C.mods.some((i) => T(i).key === g.key)).map((g) => {
+        const min = C.targets[g.key], t = g.tiers[min - 1] || g.tiers[0];
+        return row('g' + g.key, gen, 'new', t.text, `T${min}${min > 1 ? '+' : ''} · ${L('neu', 'new')}`, tierPick(g, min) + btn('undo', g.key, L('Doch nicht', 'Take out'), 'x'), howTo(g) ? ` <small>${esc(howTo(g))}</small>` : '');
+      });
+      const free = cap - wants.length;
+      return `<h4>${gen === 1 ? L('Präfixe', 'Prefixes') : L('Suffixe', 'Suffixes')}</h4><ul class="cs-mods">${rows.join('')}${news.join('')}
+        ${free > 0 ? `<li><button class="cs-add" data-action="cs-add" data-gen="${gen}">${icon('plus')}${gen === 1 ? L('Präfix dazu', 'Add prefix') : L('Suffix dazu', 'Add suffix')}<small>${L(`noch ${free} möglich`, `${free} more possible`)}</small></button></li>` : ''}</ul>`;
+    };
+    const other = Object.keys(C.targets).map((k) => C.groups.find((g) => g.key === k)).filter((g) => g?.gen > 2);
+    return `<section class="cr-card cs-item"><h3>${empty ? L('Was soll drauf?', 'What do you want on it?') : L('Dein Item', 'Your item')}<span class="muted small">${esc(L(...RAR[C.rarity]))}</span></h3>
+      <p class="muted small">${empty ? L('Weißes Item. Wähle die Mods, die du willst – oder füge ein Item aus dem Spiel ein.', 'White item. Choose the mods you want – or paste an item from the game.')
+        : L('Klicke einen Mod an, um ihn zu ersetzen, zu entfernen oder zu verbessern. Alles andere bleibt.', 'Click a mod to replace, remove or improve it. Everything else stays.')}</p>
+      ${side(1)}${side(2)}
+      ${other.map((g) => `<div class="cs-other"><span class="cr-tag vaal">Vaal</span> ${esc(g.label)} ${btn('undo', g.key, L('Doch nicht', 'Take out'), 'x')}</div>`).join('')}
+      ${C.unknown?.length ? `<div class="cr-issue">${L('Nicht erkannt', 'Not recognised')}: ${esc(C.unknown.join(' · '))}<br>${L('Diese Zeilen fehlen in der Rechnung.', 'These lines are missing from the calculation.')}</div>` : ''}
+      ${C.pools?.length && C.rune ? `<p class="muted small">${L(`Im Sockel: ${RUNES[C.rune].name}`, `Socketed: ${RUNES[C.rune].name}`)}</p>` : ''}
+      <div class="cs-foot"><label>${L('Neue weiße Basis kostet', 'A new white base costs')} <input type="number" min="0" step="any" value="${C.basePrice}" data-change="cs-base"> ex</label>
+        <span class="spacer"></span>${C.edited && !empty ? `<button class="btn btn-sm btn-ghost" data-action="cs-reset">${icon('refresh')}${L('Ziel zurücksetzen', 'Reset goal')}</button>` : ''}
+        ${!empty || Object.keys(C.targets).length ? `<button class="btn btn-sm btn-ghost" data-action="cs-white">${L('Leeren', 'Clear')}</button>` : ''}</div>
+    </section>${weightHint()}`;
+  }
+
+  /** Exalted pro Divine (für Eingabe und Aufwand); ohne Preise ein grober Wert */
+  const exRate = () => C.prices?.__data?.rates?.exalted || 300;
+
+  function simpleResult() {
+    const card = (h, t) => `<section class="cr-card"><h3>${h}</h3>${t}</section>`, P = C.quick, f = feasibility(), empty = !C.mods.length;
+    if (!f) return card(L('So geht’s', 'How it works'), `<ol class="cs-how"><li>${L('Im Spiel über das Item fahren und <b>Strg+C</b> drücken, hier <b>Strg+V</b>.', 'Hover the item in the game and press <b>Ctrl+C</b>, then <b>Ctrl+V</b> here.')}</li><li>${L('Anklicken, was anders sein soll.', 'Click what should be different.')}</li><li>${L('Schritte ablesen, im Spiel ausführen und das Item danach neu einfügen.', 'Follow the steps in the game, then paste the item again.')}</li></ol>`);
+    if (C.corrupt && !goalMet()) return card(L('Geht nicht mehr', 'Not possible any more'), `<p class="cr-issue">${L('Das Item ist corrupted und lässt sich nicht mehr verändern.', 'The item is corrupted and can no longer be changed.')}</p>`);
+    if (goalMet()) return card(C.edited ? L('Fertig', 'Done') : L('Was soll anders sein?', 'What should be different?'), `<p class="${C.edited ? 'cs-done' : 'muted small'}">${C.edited ? icon('check') + L('Dein Item hat alles, was du wolltest.', 'Your item has everything you wanted.') : L('Klicke links einen Mod an oder füge auf einem freien Platz einen dazu. Dann stehen hier die Schritte und was sie kosten.', 'Click a mod on the left or add one to a free slot. The steps and what they cost then appear here.')}</p>`);
+    if (!f.ok) return card(L('So nicht möglich', 'Not possible like this'), f.issues.map((i) => `<div class="cr-issue">${esc(i)}</div>`).join(''));
+    if (P?.running || !P) return card(L('Rechne …', 'Calculating …'), `<p class="muted small"><span class="spinner"></span> ${P?.states ? L(`${fmtNum(P.states)} mögliche Zustände`, `${fmtNum(P.states)} possible states`) : L('Einen Moment', 'One moment')}</p>`);
+    if (P.error) return card(L('Kein Weg gefunden', 'No way found'), `<p class="cr-issue">${esc(P.error)}</p>`);
+    const num = (x, d = 1) => x.toLocaleString(LOCALE(), { maximumFractionDigits: d }), money = (x) => (x > 1e5 ? L('unbezahlbar', 'unaffordable') : '≈ ' + fmtPrice(x));
+    const ways = [['mine', P.mine, L('Mit diesem Item', 'With this item')], ['fresh', P.fresh, L('Ab weißer Basis', 'From a white base')]].filter((w) => w[1]);
+    const cur = ways.find((w) => w[0] === C.sWay) || ways[0], R = cur[1];
+    const img = (n) => { const u = C.prices?.__img?.[n.toLowerCase()]; return u ? `<img src="${esc(u)}" alt="" title="${esc(n)}" loading="lazy">` : ''; };
+    const nameOf = (id) => (id === 'restart' ? L('neue Basis nehmen', 'take a new base') : id === 'done' ? L('fertig', 'done') : actById(id)?.name || id);
+    const step = (s, n) => {
+      if (s.id === 'restart') return `<li class="cs-step"><span class="cs-n">${n + 1}</span><div><b>${L('Mit einer neuen weißen Basis anfangen', 'Start with a new white base')}</b><small>${L('Das ist im Schnitt günstiger, als dieses Item zu retten.', 'On average that is cheaper than saving this item.')}</small></div></li>`;
+      const a = actById(s.id), gain = s.gains.map((g) => `${esc(short((P.G[g.j].tiers[(C.targets[P.G[g.j].key] || 1) - 1] || P.G[g.j].tiers[0]).text))} <b>${pct(g.p)}</b>`).join('<br>');
+      const miss = s.miss.slice(0, 2).map((m) => `${pct(m.p)}: ${esc(m.id === s.id ? L('nochmal', 'do it again') : m.id === 'restart' && P.lost ? L('Item verloren', 'item is lost') : nameOf(m.id))}`).join(' · ');
+      return `<li class="cs-step ${n ? '' : 'now'}"><span class="cs-n">${n + 1}</span><div>${n ? '' : `<em>${L('Jetzt', 'Now')}</em>`}
+        <div class="cs-act">${a.cost.map(img).join('')}<b>${esc(a.name)}</b><span class="cs-price">${fmtPrice(planPrice(s.id))}</span></div>${a.note ? `<small>${esc(a.note)}</small>` : ''}
+        ${gain ? `<p>${L('Bringt', 'Adds')}: ${gain}</p>` : `<p>${esc(s.what)}</p>`}
+        ${s.hit < 0.995 ? `<small>${L('Klappt zu', 'Works')} <b>${pct(s.hit)}</b>${s.tries >= 1.5 ? L(`, im Schnitt ${num(s.tries, s.tries < 10 ? 1 : 0)} Versuche`, `, ${num(s.tries, s.tries < 10 ? 1 : 0)} tries on average`) : ''}${miss ? `. ${L('Sonst', 'Otherwise')} ${miss}` : ''}</small>` : ''}</div></li>`;
+    };
+    // Einkaufsliste: Verbrauch je Gegenstand
+    const buy = new Map();
+    for (const u of R.use) if (u.id !== 'restart') for (const n of actById(u.id).cost) buy.set(n, (buy.get(n) || 0) + u.n);
+    const list = [...buy].map(([n, c]) => ({ n, c, v: (C.prices?.[n.toLowerCase()] ?? PRICE_GUESS) * c })).filter((x) => x.c >= 0.05).sort((a, b) => b.v - a.v).slice(0, 8);
+    return `${ways.length > 1 ? `<div class="cs-ways">${ways.map(([k, r, label]) => `<button class="cs-way ${k === cur[0] ? 'on' : ''}" data-action="cs-way" data-k="${k}"><small>${label}</small><b>${money(r.cost)}</b>${r.cost * 1.05 < Math.max(...ways.map((w) => w[1].cost)) ? `<span class="cr-tag on">${L('günstiger', 'cheaper')}</span>` : ''}</button>`).join('')}</div>` : ''}
+      <section class="cr-card"><h3>${ways.length > 1 ? L('Schritte', 'Steps') : `${cur[2]} ${money(R.cost)}`}</h3>
+        ${cur[0] === 'mine' && R.steps[0]?.id !== 'restart' ? `<p class="small">${P.lost ? L(`Klappt zu <b>${pct(R.ok)}</b>. Sonst ist das Item verdorben: Von vorn lässt es sich so nicht machen.`, `Works <b>${pct(R.ok)}</b> of the time. Otherwise the item is ruined: it can’t be made like this from scratch.`)
+          : R.ok < 0.995 ? L(`Zu <b>${pct(R.ok)}</b> klappt es mit diesem Item. Du gibst dafür im Schnitt ${fmtPrice(R.once)} aus. Klappt es nicht, fängst du mit einer weißen Basis neu an; das ist im Preis oben schon drin.`, `It works with this item <b>${pct(R.ok)}</b> of the time, and you spend ${fmtPrice(R.once)} on it on average. If it fails, you start over with a white base; the price above already includes that.`) : L('Das Item geht dabei nicht verloren.', 'You won’t lose the item doing this.')}</p>` : ''}
+        ${cur[0] === 'fresh' && R.bases > 1.05 ? `<p class="small">${L(`Im Schnitt brauchst du ${num(R.bases, R.bases < 10 ? 1 : 0)} Basen.`, `You need ${num(R.bases, R.bases < 10 ? 1 : 0)} bases on average.`)}</p>` : ''}
+        ${R.cost > 5000 ? `<p class="cr-issue">${L('Sehr teuer. So ein Item kaufst du besser – oder du nimmst niedrigere Stufen.', 'Very expensive. Better buy such an item – or accept lower tiers.')}</p>` : ''}
+        <ol class="cs-steps">${R.steps.map(step).join('')}</ol>
+        <p class="muted small">${L('Das ist der wahrscheinlichste Weg. Füge das Item nach jedem Schritt neu ein (Strg+C im Spiel, Strg+V hier), dann stimmt der nächste. Dein Ziel bleibt.', 'This is the most likely path. Paste the item again after every step (Ctrl+C in the game, Ctrl+V here) so the next one fits. Your goal is kept.')}</p>
+        <button class="btn btn-primary" data-action="craft-paste">${icon('download')}${L('Item neu einfügen', 'Paste item again')}</button>
+      </section>
+      <section class="cr-card"><h3>${L('Das brauchst du im Schnitt', 'What you need on average')}</h3>
+        <ul class="cs-buy">${list.map((x) => `<li>${img(x.n)}<b>${num(x.c, x.c < 10 ? 1 : 0)}×</b> <span>${esc(x.n)}</span><small>${C.prices?.[x.n.toLowerCase()] == null ? L('kein Preis', 'no price') : fmtPrice(x.v)}</small></li>`).join('')}</ul>
+        ${[...P.miss].some((n) => buy.has(n)) ? `<p class="cr-issue">${L(`Ohne Preis bei poe.ninja, geschätzt mit ${fmtPrice(PRICE_GUESS)}`, `No price on poe.ninja, estimated at ${fmtPrice(PRICE_GUESS)}`)}: ${esc([...P.miss].filter((n) => buy.has(n)).join(', '))}</p>` : ''}
+        ${useNotes(R.use)}${f.notes.map((i) => `<p class="muted small">${esc(i)}</p>`).join('')}
+        <p class="muted small">${L('Chancen aus geschätzten Gewichtungen (poe2db), Preise von poe.ninja.', 'Chances from estimated weights (poe2db), prices from poe.ninja.')}</p></section>`;
+  }
+
+  /** Mod auswählen: dazu (gen) oder statt eines anderen (swap = Gruppen-Schlüssel) */
+  function pickMod(gen, swap = '') {
+    const m = openModal(`${modalHead(swap ? L('Ersetzen durch', 'Replace with') : gen === 1 ? L('Präfix dazu', 'Add prefix') : L('Suffix dazu', 'Add suffix'))}
+      <div class="modal-body cs-pick"><label class="search inline-search">${icon('search')}<input id="cs-q" placeholder="${L('Suchen, z. B. life oder cold …', 'Search, e.g. life or cold …')}" autocomplete="off"></label><div class="cs-list"></div></div>`);
+    let open = '';
+    const others = Object.keys(C.targets).filter((k) => k !== swap).map((k) => C.groups.find((g) => g.key === k)).filter(Boolean);
+    const all = C.groups.filter((g) => g.gen === gen && g.key !== swap && !C.targets[g.key] && g.pool !== 'bloodmark' && g.tiers.some((t) => t.lvl <= C.ilvl) && (g.w || sureWay(g, g.tiers.length)) && !others.some((o) => o.gen <= 2 && o.fam.some((f) => f && g.fam.includes(f))));
+    const total = C.groups.filter((g) => g.gen === gen).reduce((s, g) => s + g.tiers.filter((t) => t.lvl <= C.ilvl && live(t)).reduce((x, t) => x + t.w, 0), 0);
+    const draw = () => {
+      const q = $('#cs-q', m).value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const gs = all.filter((g) => { const s = (g.tiers.map((t) => t.text).join(' ') + ' ' + g.tags.join(' ')).toLowerCase(); return q.every((w) => s.includes(w)); });
+      $('.cs-list', m).innerHTML = gs.map((g) => {
+        const ts = g.tiers.filter((t) => t.lvl <= C.ilvl), w = ts.reduce((s, t) => s + t.w, 0), sure = sureWay(g, g.tiers.length), how = howTo(g);
+        return `<div class="cs-pm ${open === g.key ? 'open' : ''}"><button class="cs-main" data-key="${esc(g.key)}"><span class="cs-t">${esc(ts[0].text)}${how ? ` <small>${esc(how)}</small>` : ''}${sure ? ` <small class="good">${sure.e.emo ? L('auch per Liquid Emotion', 'liquid emotion possible') : L('auch per Essenz', 'essence possible')}</small>` : ''}</span>
+          <span class="cs-s" title="${L('Anteil an allen Mods dieser Seite', 'Share of all mods on this side')}">${w && live(g) && total ? pct(w / total) : ''}</span>${icon(open === g.key ? 'caretDown' : 'right')}</button>
+          ${open === g.key ? `<p class="muted small">${L('Wie gut muss er mindestens sein?', 'How good does it have to be at least?')}</p>${ts.map((t) => `<button class="cs-tr" data-key="${esc(g.key)}" data-tier="${t.tier}"><b>T${t.tier}</b><span>${esc(t.text)}</span>${((x) => (x ? `<small>${L('sicher mit', 'guaranteed with')} ${esc(x.e.name)}${x.p != null ? ` · ${fmtPrice(x.p)}` : ''}</small>` : ''))(sureWay(g, t.tier))}</button>`).join('')}` : ''}</div>`;
+      }).join('') || `<p class="muted small">${L('Nichts gefunden', 'Nothing found')}</p>`;
+    };
+    $('#cs-q', m).addEventListener('input', draw);
+    $('.cs-list', m).addEventListener('click', (ev) => {
+      const b = ev.target.closest('button');
+      if (!b) return;
+      const g = C.groups.find((x) => x.key === b.dataset.key), ts = g.tiers.filter((t) => t.lvl <= C.ilvl), tier = +b.dataset.tier || (ts.length === 1 ? ts[0].tier : 0);
+      if (!tier) { open = open === g.key ? '' : g.key; draw(); return; }
+      if (swap) delete C.targets[swap];
+      C.targets[g.key] = tier;
+      if (RUNES[g.pool] && C.rune !== g.pool) { C.rune = g.pool; toast(L(`${RUNES[g.pool].name} muss im Sockel sein, sonst kommt dieser Mod nicht.`, `${RUNES[g.pool].name} has to be socketed, otherwise this mod can’t appear.`)); }
+      C.edited = true; C.sOpen = ''; C.plan = null;
+      closeModal(); change();
+    });
+    draw(); autoFocus($('#cs-q', m));
+  }
+
+  /** Item-Text aus dem Spiel übernehmen; erkennt in der einfachen Ansicht auch Klasse und Grundtyp selbst. true = übernommen */
+  async function takeText(text) {
+    if (!ITEMDB) await loadItems();
+    const item = parseItemText(text);
+    if (!item) { toast(L('Das sieht nicht nach einem Item-Text aus.', 'That doesn’t look like item text.')); return false; }
+    if (item.rarity === 'unique') { toast(L('Uniques lassen sich nicht craften.', 'Uniques can’t be crafted.')); return false; }
+    const n = ((item.base || '') + ' ' + (item.name || '')).toLowerCase();
+    const base = (ITEMDB?.bases || []).filter((b) => n.includes(b[0].toLowerCase()) && window.CRAFT_PAGE(b)).sort((a, b) => b[0].length - a[0].length)[0];
+    if (!base) { toast(L('Diese Item-Art kennt das Crafting nicht (oder der Text ist nicht englisch).', 'Crafting doesn’t know this kind of item (or the text isn’t English).')); return false; }
+    const page = window.CRAFT_PAGE(base), same = C.edited && C.base === base[0] && C.page === page && !!C.data, prev = C.mods;
+    if (page !== C.page || !C.data) await choosePage(page);
+    if (!C.data) return false;
+    const r = matchText(text);
+    if (!r) return false;
+    // dasselbe Item nach einem Schritt? Dann hat es noch mindestens die Hälfte der Mods von vorher (oder eins von beiden ist leer)
+    const again = same && prev.filter((i) => r.mods.includes(i)).length * 2 >= Math.min(prev.length, r.mods.length);
+    C.cat = findCat(page).id; C.base = base[0]; C.choose = false;
+    C.rarity = r.rarity; C.mods = r.mods; C.des = r.des; C.frac = r.frac; C.crafted = r.crafted; C.corrupt = r.corrupt; C.unknown = r.unknown; C.texts = r.texts; C.sOpen = '';
+    if (r.ilvl) C.ilvl = r.ilvl;
+    if (r.rune) C.rune = r.rune;
+    if (!again) goalFromItem();
+    C.sWay = 'mine';
+    change(); navPush();
+    toast(again ? L('Item aktualisiert, dein Ziel bleibt.', 'Item updated, your goal is kept.') : L(`${r.mods.length} Mods erkannt`, `${r.mods.length} mods recognised`));
+    return true;
+  }
+
   /* ---------------------------------------------------------- Einbinden */
   function ensureRestored() {
     if (C.restored) return;
@@ -1851,12 +2226,12 @@
     if (C.page && !C.cat) C.cat = findCat(C.page)?.id || null;
   }
   // Zurück/Vorwärts: Auswahl-Schritte und Modus kommen in den Verlauf des Bereichs (siehe navPush in app.js)
-  const navGet = () => (ensureRestored(), { cat: C.cat, page: C.page, base: C.base, choose: !!C.choose, mode: C.mode });
+  const navGet = () => (ensureRestored(), { cat: C.cat, page: C.page, base: C.base, choose: !!C.choose, mode: C.mode, adv: !!C.adv });
   // Startzustand des Bereichs: die Item-Auswahl (Gruppe → Klasse → Grundtyp), aktuelle Wahl markiert
   const navRoot = () => (navGet().base ? { ...navGet(), choose: true } : navGet());
   function navSet(st) {
     ensureRestored();
-    C.cat = st.cat; C.base = st.base; C.choose = st.choose; C.mode = st.mode || 'calc';
+    C.cat = st.cat; C.base = st.base; C.choose = st.choose; C.mode = st.mode || 'calc'; C.adv = !!st.adv;
     if (st.page && st.page !== C.page) choosePage(st.page);
     else if (!st.page) C.page = null;
     save();
@@ -1879,10 +2254,28 @@
   const change = () => { save(); render(); };
   const choosePage = (page) => {
     if (page === C.page && (C.data || C.loading)) return;
-    C.mods = []; C.des = null; C.frac = null; C.crafted = null; C.catal = ''; C.corrupt = false; C.targets = {}; C.rarity = 'normal'; C.open.clear(); C.simRes = null; C.sim.steps = []; C.flowId = null; C.plan = null; C.rune = ''; loadPage(page);
+    C.mods = []; C.des = null; C.frac = null; C.crafted = null; C.catal = ''; C.corrupt = false; C.targets = {}; C.rarity = 'normal'; C.open.clear(); C.simRes = null; C.sim.steps = []; C.flowId = null; C.plan = null; C.rune = ''; C.quick = null; C.clean = [0, 0, 0]; C.edited = false; C.unknown = []; C.texts = {}; C.sOpen = '';
+    return loadPage(page);
   };
   Object.assign(ACTIONS, {
     'craft-retry': () => loadPage(C.page),
+    'craft-view': (a) => { C.adv = a.dataset.v === '1'; change(); navPush(); },
+    'cs-open': (a) => { C.sOpen = C.sOpen === a.dataset.id ? '' : a.dataset.id; render(); },
+    'cs-add': (a) => pickMod(+a.dataset.gen),
+    'cs-way': (a) => { C.sWay = a.dataset.k; render(); },
+    'cs-reset': () => { goalFromItem(); change(); },
+    'cs-white': () => { C.mods = []; C.des = null; C.frac = null; C.crafted = null; C.corrupt = false; C.rarity = 'normal'; C.unknown = []; C.texts = {}; goalFromItem(); change(); },
+    'cs-do': (a) => {
+      const k = a.dataset.key, g = C.groups.find((x) => x.key === k), on = C.mods.find((i) => T(i).key === k);
+      if (!g) return;
+      if (a.dataset.op === 'swap') { pickMod(g.gen, k); return; }
+      if (a.dataset.op === 'drop') { delete C.targets[k]; C.clean[g.gen] = 1; }
+      if (a.dataset.op === 'undo') delete C.targets[k];
+      if (a.dataset.op === 'mess') C.clean[g.gen] = 0;
+      if (a.dataset.op === 'keep' && on != null) C.targets[k] = T(on).tier;
+      if (!C.mods.some((i) => T(i).gen === g.gen && !C.targets[T(i).key])) C.clean[g.gen] = 0;   // nichts mehr da, was weg muss
+      C.edited = true; C.sOpen = ''; C.plan = null; change();
+    },
     'craft-fsave': () => saveFlow(),
     'craft-flows': () => openFlows(),
     'craft-fimport': () => importFlow(),
@@ -1976,12 +2369,19 @@
       prices().then(planStart);
     },
     'craft-paste': () => {
-      if (!C.data) { toast(L('Erst eine Item-Klasse wählen.', 'Choose an item class first.')); return; }
+      if (C.adv && !C.data) { toast(L('Erst eine Item-Klasse wählen.', 'Choose an item class first.')); return; }
       const m = openModal(`${modalHead(L('Item-Text einfügen', 'Paste item text'))}
-        <div class="modal-body"><p class="muted small">${L('Im Spiel über das Item fahren und Strg+C drücken, dann hier einfügen. Erkannt werden englische Mod-Texte.', 'Hover the item in game and press Ctrl+C, then paste here. English mod texts are recognised.')}</p>
+        <div class="modal-body"><p class="muted small">${L('Im Spiel über das Item fahren und Strg+C drücken, dann hier mit Strg+V einfügen. Erkannt werden englische Mod-Texte.', 'Hover the item in game and press Ctrl+C, then paste here with Ctrl+V. English mod texts are recognised.')}</p>
         <label class="field"><textarea id="cr-text" rows="12" spellcheck="false"></textarea></label></div>
         <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">${L('Abbrechen', 'Cancel')}</button>
         <button class="btn btn-primary" id="cr-ok">${L('Übernehmen', 'Apply')}</button></div>`);
+      if (!C.adv) {   // einfache Ansicht: gleich nach dem Einfügen übernehmen
+        const go = async () => { if (await takeText($('#cr-text', m).value)) closeModal(); };
+        $('#cr-ok', m).onclick = go;
+        $('#cr-text', m).addEventListener('paste', () => setTimeout(go));
+        autoFocus($('#cr-text', m));
+        return;
+      }
       $('#cr-ok', m).onclick = () => {
         const r = matchText($('#cr-text', m).value);
         if (!r) { toast(L('Das sieht nicht nach einem Item-Text aus.', 'That doesn’t look like item text.')); return; }
@@ -1993,8 +2393,17 @@
     },
   });
 
+  // Strg+V irgendwo auf der einfachen Seite = Item einfügen
+  document.addEventListener('paste', (ev) => {
+    if (view.type !== 'craft' || !el || C.adv || $('#modal-root').firstChild || ev.target.closest?.('input, textarea')) return;
+    const t = ev.clipboardData?.getData('text/plain');
+    if (/^\s*(Item Class|Rarity|Gegenstandsklasse|Seltenheit)\s*:/i.test(t || '')) { ev.preventDefault(); takeText(t); }
+  });
+
   document.addEventListener('change', (ev) => {
     const k = ev.target.dataset?.change;
+    if (k === 'cs-tier') { C.targets[ev.target.dataset.key] = +ev.target.value; C.edited = true; C.plan = null; change(); }
+    if (k === 'cs-base') { C.basePrice = Math.max(0, +ev.target.value || 0); change(); }
     if (k === 'craft-sim') {
       const st = C.sim.steps[+ev.target.dataset.i], f = ev.target.dataset.f, v = ev.target.value;
       if (!st) return;
