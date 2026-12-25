@@ -14,8 +14,37 @@ const ONE_OR_FOUR = 0.08;
 /** The margin around the stroke in the shapes. */
 const MARGIN = 2;
 const SCALES = [0.94, 1, 1.06];
+/** PoE2 Companion: a spot this even has no digit. */
+const EVEN = 60;
+/** PoE2 Companion: the largest rectangle that lies inside a shape, weighed by its faintest pixel. */
+function core(m, w, h) {
+    let best = { x: 0, y: 0, w: 0, h: 0, least: 0 }, most = 0;
+    for (let y0 = 0; y0 < h; y0++)
+        for (let x0 = 0; x0 < w; x0++) {
+            const column = new Float32Array(w).fill(1);
+            for (let y1 = y0; y1 < h; y1++)
+                for (let x1 = x0, least = 1; x1 < w; x1++) {
+                    column[x1] = Math.min(column[x1], m[y1 * w + x1]);
+                    least = Math.min(least, column[x1]);
+                    if (!least)
+                        break;
+                    const size = least * (x1 - x0 + 1) * (y1 - y0 + 1);
+                    if (size > most) {
+                        most = size;
+                        best = { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, least };
+                    }
+                }
+        }
+    return best;
+}
+const made = new Map();
 /** The shapes at the size they have in cells of this side. */
 export function shapesFor(set, cell) {
+    if (!made.has(cell))
+        made.set(cell, makeShapes(set, cell)); // PoE2 Companion: there is only one set of digits
+    return made.get(cell);
+}
+function makeShapes(set, cell) {
     const k = cell / (69 / 1440) / set.height;
     return set.templates.flatMap((t) => SCALES.map((s) => {
         const w = Math.max(4, Math.round(t.w * k * s)), h = Math.max(6, Math.round(t.h * k * s)), v = new Float32Array(w * h), m = new Float32Array(w * h), z = new Float32Array(w * h);
@@ -40,7 +69,9 @@ export function shapesFor(set, cell) {
             z[i] = m[i] * d;
             spread += m[i] * d * d;
         }
-        return { digit: t.digit, w, h, pad: MARGIN * k * s, m, z, sum, spread };
+        // PoE2 Companion: only the used pixels, side by side (same numbers, faster)
+        const used = [...m.keys()].filter((i) => m[i]);
+        return { digit: t.digit, w, h, pad: MARGIN * k * s, m: Float64Array.from(used, (i) => m[i]), z: Float64Array.from(used, (i) => z[i]), used, core: core(m, w, h), at: new Int32Array(0), atW: 0, sum, spread };
     }));
 }
 /** The best place of every digit, the most alike first. */
@@ -48,11 +79,55 @@ function ranked(best) {
     const all = [...best.values()].sort((a, b) => b.s - a.s), first = all[0], one = all.find((x) => x.t.digit === 1);
     return first?.t.digit === 4 && one && first.s - one.s < ONE_OR_FOUR ? [one, ...all.filter((x) => x !== one)] : all;
 }
+/* PoE2 Companion: the innermost sums stand on their own, not inside readAmount: created anew with every call there, Chromium gave up optimizing
+   them after the first picture, and every further one took ten times as long. */
+/** How much the brightness in a rectangle varies in total. */
+function varies(sum1, sum2, R, x, y, w, h) {
+    const a = y * R + x, b = a + w, c = a + h * R, d = c + w, s = sum1[d] - sum1[b] - sum1[c] + sum1[a];
+    return sum2[d] - sum2[b] - sum2[c] + sum2[a] - s * s / (w * h);
+}
+/** Where the used pixels of a digit are in a strip of this width. */
+function placed(t, W) {
+    t.at = Int32Array.from(t.used, (i) => Math.floor(i / t.w) * W + i % t.w);
+    t.atW = W;
+}
+function along(z, g, at, from) {
+    let c = 0;
+    for (let q = 0; q < at.length; q++)
+        c += z[q] * g[from + at[q]];
+    return c;
+}
+function spreadOf(m, g, at, from, sum) {
+    let s = 0, ss = 0;
+    for (let q = 0; q < at.length; q++) {
+        const v = g[from + at[q]], mv = m[q] * v;
+        s += mv;
+        ss += mv * v;
+    }
+    return ss - s * s / sum;
+}
+/** How much the strip g looks like the digit t at x, y. least: up to this likeness the answer doesn't matter. */
+function likeness(t, g, W, H, sum1, sum2, x, y, least) {
+    if (x < 0 || y < 0 || x + t.w > W || y + t.h > H)
+        return 0;
+    if (varies(sum1, sum2, W + 1, x, y, t.w, t.h) < t.sum * EVEN * 0.999)
+        return 0;
+    if (t.atW !== W)
+        placed(t, W);
+    const from = y * W + x, c = along(t.z, g, t.at, from);
+    if (c <= 0)
+        return 0;
+    const k = t.core, lowest = Math.max(t.sum * EVEN, k.least * varies(sum1, sum2, W + 1, x + k.x, y + k.y, k.w, k.h)) * 0.999;
+    if (c <= least * Math.sqrt(lowest * t.spread))
+        return 0;
+    const spread = spreadOf(t.m, g, t.at, from, t.sum);
+    return spread > t.sum * EVEN ? c / Math.sqrt(spread * t.spread) : 0; // a nearly flat spot has no digit
+}
 /** agree: the amount the other reader is sure of, or ''. floor (PoE2 Companion): everything up to this brightness counts as black. */
 export function readAmount(img, box, cell, shapes, agree = '', floor = 0) {
     // In the slots with a golden frame the number starts further in
     const ex = Math.max(0, box.w - cell), ey = Math.max(0, box.h - cell), EDGE = 3;
-    const W = Math.round(cell * 0.95 + ex), H = Math.round(cell * 0.5 + ey), g = new Float32Array(W * H);
+    const W = Math.round(cell * 0.95 + ex), H = Math.round(cell * 0.5 + ey), g = new Float64Array(W * H);
     for (let y = 0; y < H; y++)
         for (let x = 0; x < W; x++) {
             const X = box.x - EDGE + x, Y = box.y - EDGE + y;
@@ -61,36 +136,35 @@ export function readAmount(img, box, cell, shapes, agree = '', floor = 0) {
             const o = (Y * img.width + X) * 4;
             g[y * W + x] = Math.max(0, Math.min(img.data[o], img.data[o + 1], img.data[o + 2]) - floor);
         }
-    const alike = (t, x, y) => {
-        if (x < 0 || y < 0 || x + t.w > W || y + t.h > H)
-            return 0;
-        let s = 0, ss = 0, c = 0;
-        for (let j = 0, q = 0; j < t.h; j++)
-            for (let i = 0, p = (y + j) * W + x; i < t.w; i++, p++, q++) {
-                const m = t.m[q];
-                if (m) {
-                    const v = g[p];
-                    s += m * v;
-                    ss += m * v * v;
-                    c += t.z[q] * v;
-                }
-            }
-        const spread = ss - s * s / t.sum;
-        return spread > t.sum * 60 ? c / Math.sqrt(spread * t.spread) : 0; // a nearly flat spot has no digit
-    };
-    const find = (from, to, ya, yb) => {
+    // PoE2 Companion: sums over any rectangle in one step, to leave out early what can't be a digit (or not a better one)
+    const R = W + 1, sum1 = new Float64Array(R * (H + 1)), sum2 = new Float64Array(R * (H + 1));
+    for (let y = 0; y < H; y++)
+        for (let x = 0, a = 0, b = 0; x < W; x++) {
+            const v = g[y * W + x], o = (y + 1) * R + x + 1;
+            a += v;
+            b += v * v;
+            sum1[o] = sum1[o - R] + a;
+            sum2[o] = sum2[o - R] + b;
+        }
+    /** least: up to this likeness the answer doesn't matter. */
+    const alike = (t, x, y, least) => likeness(t, g, W, H, sum1, sum2, x, y, least);
+    /** widest: the first search, of which only the best digit counts, and a 1 close behind a 4. */
+    const find = (from, to, ya, yb, widest = false) => {
         const best = new Map();
+        let top = 0;
         for (const t of shapes)
             for (let y = ya, xa = from(t), xb = to(t); y <= yb; y++)
                 for (let x = xa; x <= xb; x++) {
-                    const s = alike(t, x, y);
-                    if (s > (best.get(t.digit)?.s ?? 0))
+                    const old = best.get(t.digit)?.s ?? 0, s = alike(t, x, y, widest ? Math.max(old, CLEAREST - ONE_OR_FOUR - 0.01, top - ONE_OR_FOUR - 0.01) : old);
+                    if (s > old) {
                         best.set(t.digit, { s, t, x, y });
+                        top = Math.max(top, s);
+                    }
                 }
         return ranked(best);
     };
     const pad = Math.round(shapes[0].pad), step = Math.max(1, Math.round(cell * 0.06)), none = { count: 1, low: 0, gap: 1, four: false, from: 0 };
-    const first = find(() => Math.max(0, EDGE - pad - 1), () => Math.round(EDGE + RIGHT * cell + ex), Math.max(0, Math.round(EDGE - 0.02 * cell) - pad), Math.round(EDGE + DOWN * cell + ey));
+    const first = find(() => Math.max(0, EDGE - pad - 1), () => Math.round(EDGE + RIGHT * cell + ex), Math.max(0, Math.round(EDGE - 0.02 * cell) - pad), Math.round(EDGE + DOWN * cell + ey), true);
     if (!first.length || first[0].s < CLEAREST)
         return none;
     // From the clearest digit to both sides, so a faint first digit isn't left out

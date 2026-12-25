@@ -2,6 +2,19 @@
 
 <!-- Neue Versionen trägt tools/release.py hier oben ein (## X.Y.Z – JJJJ-MM-TT, darunter Punkte mit „- “). -->
 
+## 1.0.5 – 2026-12-25
+
+- Campaign: new page with every permanent bonus of all six acts and where to get it, to tick off for each character. Used books are ticked off automatically from the game log
+- Campaign guide: new overlay that shows in the game what to do in your area and which bonus waits there. F10 opens a large card with all acts to click on. Turn it on under Overlay
+- Overlay: list of your stash tab, inventory or all saved tabs sorted by price, right next to the stash
+- Overlay: drag the guide and the price list to where you want them, right in the game
+- Stash value: click an item to see its price history
+- Builds: the Game log tab shows the campaign bonuses of your character
+- Builds: names of poe.ninja builds follow the character's ascendancy and level
+- Stash value and overlay: reading a tab is about twice as fast
+- Overlay: the default key for prices is now F2 instead of F9 (only for new users)
+- Fixed: from the second key press on, showing prices could take 10 to 15 seconds
+
 ## 1.0.4 – 2026-12-23
 
 - Stash value: new page that reads a stash tab with one key press in the game (F7) and shows what everything in it is worth

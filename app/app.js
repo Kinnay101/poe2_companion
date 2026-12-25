@@ -49,6 +49,7 @@ const ICONS = {
   caretUp: '<path d="M6 15l6-6 6 6"/>',
   caretDown: '<path d="m6 9 6 6 6-6"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  flag: '<path d="M6 21V4M6 5h11l-2.5 4L17 13H6"/>',
   map: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/>',
   chat: '<path d="M4 5h16v11H8l-4 4z"/>',
   dots: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
@@ -196,6 +197,8 @@ function normalize(d) {
   d.crafts = Array.isArray(d.crafts) ? d.crafts : [];
   d.searches = Array.isArray(d.searches) ? d.searches : [];
   d.stash = Array.isArray(d.stash) ? d.stash : [];
+  d.campaign = Array.isArray(d.campaign) ? d.campaign : [];
+  for (const c of d.campaign) { c.done ||= {}; c.pick ||= {}; }
   for (const e of d.entries) { e.links ||= []; e.tags ||= []; e.notes ||= ''; e.images ||= []; }
   return d;
 }
@@ -581,6 +584,7 @@ function renderSidebar() {
     ${nav('todos', L('Aufgaben', 'Tasks'), 'todo', openTodos || '')}
     <div class="nav-label">${L('Werkzeuge', 'Tools')}</div>
     ${nav('log', L('Spielprotokoll', 'Game log'), 'activity', PAGES.log?.badge?.() || '')}
+    ${nav('campaign', L('Kampagne', 'Campaign'), 'flag')}
     ${nav('prices', L('Preise', 'Prices'), 'coins')}
     ${nav('builds', 'Builds &amp; Guides', 'shield', (typeof oneCard === 'function' ? oneCard(D.trees) : D.trees).length || '')}
     ${nav('tree', 'Skill Tree', 'tree')}

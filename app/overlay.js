@@ -4,10 +4,11 @@
   const LOOK = { good: '#7df58a', plain: '#ffffff', dim: '#c9c2b4', unsure: '#ffb45e' }, FONT = '"Segoe UI", sans-serif';
   const coins = {};
   /** Einstellungen der Seite „Overlay“ (D.settings.overlay, nur Abweichungen). min: Exalted oder 'div'; size/back: Prozent; stay: Sekunden, 60 = bis zum Klick (länger zeigt overlay.py nichts) */
-  const DEFAULTS = { list: true, stash: true, bag: true, ritual: true, sum: true, min: 0, unit: 'auto', size: 100, back: 80, stay: 60, best: true, each: true };
+  const DEFAULTS = { list: true, stash: true, bag: true, ritual: true, sum: true, min: 0, unit: 'auto', size: 100, back: 80, stay: 60, best: true, each: true, panel: 'key', px: null, py: null };
   function opt() {
     const o = { ...DEFAULTS, ...(D?.settings?.overlay || {}) }, num = (v, lo, hi, or) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : or);
-    return { ...o, size: num(o.size, 70, 160, 100), back: num(o.back, 0, 100, 80), stay: num(o.stay, 3, 60, 60), min: o.min === 'div' ? 'div' : num(o.min, 0, 1e6, 0) };
+    const at = (v) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null);
+    return { ...o, px: at(o.px), py: at(o.py), panel: ['open', 'off'].includes(o.panel) ? o.panel : 'key', size: num(o.size, 70, 160, 100), back: num(o.back, 0, 100, 80), stay: num(o.stay, 3, 60, 60), min: o.min === 'div' ? 'div' : num(o.min, 0, 1e6, 0) };
   }
   /** Symbole der Währungen, vom eigenen Server (Bilder von fremden Seiten dürfte man nicht auslesen). */
   async function loadCoins(art) {

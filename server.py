@@ -262,6 +262,10 @@ class Handler(SimpleHTTPRequestHandler):
         if path.path == "/api/stash/wait":
             since = arg("since")
             return self._json(200, SHOT.wait(int(since) if since.isdigit() else 0))
+        if path.path == "/api/guide/wait":
+            # Kampagnen-Guide im Spiel: antwortet, sobald sich Gebiet, Level, Punkte oder Tasten geändert haben
+            since = arg("since")
+            return self._json(200, {**SHOT.guide_wait(int(since) if since.isdigit() else 0), **LOG.guide()})
         if path.path == "/api/stash/picture":
             # letztes Bild vom Spielfenster (BGRX), nur aus dem Arbeitsspeicher
             nr = arg("id")
@@ -499,6 +503,24 @@ class Handler(SimpleHTTPRequestHandler):
             except LookupError as e:
                 return self._json(501, {"error": str(e)})
             except Exception as e:
+                return self._json(400, {"error": str(e)})
+        if self.path.startswith(("/api/guide/card?", "/api/guide/claim?", "/api/stash/list?")):
+            # card: fertig gezeichneter Kampagnen-Guide · list: Preisliste zum Bild id · claim: dieses Fenster hakt den Bonus ab
+            path = urllib.parse.urlparse(self.path)
+            try:
+                raw = {k: v[0] for k, v in urllib.parse.parse_qs(path.query).items()}
+                boxes = raw.pop("hit", "")   # anklickbare Kästchen: Name:x:y:b:h,…
+                q = {k: float(v) if k in ("x", "y") else int(v) for k, v in raw.items()}
+                length = int(self.headers.get("Content-Length", 0))
+                if path.path == "/api/guide/claim":
+                    return self._json(200, {"ok": SHOT.claim(q["press"])})
+                if length != q["w"] * q["h"] * 4 or length > 3840 * 4320 * 4:
+                    raise ValueError("bad picture")
+                hits = [(m[1], *map(int, m.groups()[1:])) for m in re.finditer(r"([a-z0-9_-]{1,40}):(\d{1,4}):(\d{1,4}):(\d{1,4}):(\d{1,4})", boxes)][:60]
+                if path.path == "/api/stash/list":
+                    return self._json(200, {"ok": SHOT.list_card(q["id"], q["x"], q["y"], q["w"], q["h"], self.rfile.read(length), hits, bool(q["open"]))})
+                return self._json(200, {"ok": SHOT.guide_card(q["x"], q["y"], q["w"], q["h"], self.rfile.read(length), hits)})
+            except (ValueError, KeyError, TypeError) as e:
                 return self._json(400, {"error": str(e)})
         if self.path in ("/api/programs", "/api/programs/start"):
             # Programme neben dem Spiel: Liste speichern bzw. starten (nur Einträge der Liste; PUT + JSON wie bei /api/open)
@@ -908,6 +930,7 @@ def main():
     mimetypes.add_type("image/webp", ".webp")
     LOG = LogWatcher(DATA_FILE, ROOT / "cache")
     SHOT = StashShot(ROOT / "cache", focus_window)
+    LOG.on_change = SHOT.poke
     TREE.start_background_checks()  # neuer Baum von GGG (z. B. zu 1.0) wird automatisch geladen
     global SERVER
     server = SERVER = bind_server()

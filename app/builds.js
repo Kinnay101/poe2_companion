@@ -439,7 +439,7 @@ const logParts = (p) => {
     + `<option value="-" ${p.logChar === '-' ? 'selected' : ''}>${L('– keiner –', '– none –')}</option>`;
   return {
     main: `<h3>${L('Spielprotokoll', 'Game log')}${c ? ` <span class="bp-count">${esc(c.name)}</span>` : ''}</h3>
-      ${!LOG.chars ? `<p class="muted small">${L('Lade …', 'Loading …')}</p>` : c ? actTable(c)
+      ${!LOG.chars ? `<p class="muted small">${L('Lade …', 'Loading …')}</p>` : c ? actTable(c) + CAMPAIGN.buildBox(c)
         : `<p class="muted small">${L('Kein Charakter aus dem Spielprotokoll zugeordnet. Wähle rechts den Charakter, mit dem du diesen Build spielst – dann siehst du hier die Zeit pro Akt.', 'No character from the game log linked. Pick the character you play this build with on the right to see the time per act here.')}</p>`}`,
     side: `${c ? charStats(c) + hostNote(c) : ''}
       <label class="field"><span>${L('Charakter im Spielprotokoll', 'Character in the game log')}</span>
@@ -1270,6 +1270,7 @@ function renderBuilds() {
     if (TREE.lines[planLine(sp)]) useLine(planLine(sp));
     else if (!_lineTried.has(planLine(sp))) { _lineTried.add(planLine(sp)); ensureLine(planLine(sp)).then(() => renderBuilds()); }
   }
+  if (D.trees.filter(syncAutoName).length) persist();   // Aszendenz/Level im Namen von poe.ninja-Builds, auch ohne neuen Abruf
   if (sp && upgradeImport(sp)) persist();   // ältere Datei-Importe nachbessern
   gemTip(null);
   if (p && BUILDS.tab === 'atlas' && p.atlas && !D.atlas.some((a) => a.id === p.atlas)) delete p.atlas;   // Plan inzwischen gelöscht

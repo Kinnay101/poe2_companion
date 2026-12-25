@@ -91,17 +91,19 @@ function createLooks(cal, icons, cell) {
     };
     const amount = (box, names) => {
         let a = { count: 1, sure: false }, seen = false;
-        const all = new Set(); // what this reader sees at any brightness
-        for (const k of LEVELS) {
-            const r = readCountByTemplates(cal.img, box, reader, cal.white * k);
-            if (!r.found.glyphs.length)
-                continue;
-            all.add(r.count);
-            if (a.sure || (seen && !r.sure))
+        const all = new Set(), at = (k) => { const r = readCountByTemplates(cal.img, box, reader, cal.white * k); if (r.found.glyphs.length)
+            all.add(r.count); return r; };
+        let next = 0;
+        while (next < LEVELS.length && !a.sure) {
+            const r = at(LEVELS[next++]);
+            if (!r.found.glyphs.length || (seen && !r.sure))
                 continue;
             seen = true;
             a = r;
         }
+        // PoE2 Companion: what this reader sees at any brightness, only looked at when it matters
+        const anywhere = (n) => { while (!all.has(n) && next < LEVELS.length)
+            at(LEVELS[next++]); return all.has(n); };
         const b = readAmount(cal.img, box, cell, shapes, a.sure ? String(a.count) : '');
         if (!seen && !b.low)
             return { count: 1, sure: names.every((n) => SINGLE.test(n)), none: true };
@@ -113,7 +115,7 @@ function createLooks(cal, icons, cell) {
             const more = FLOORS.map((k) => readAmount(cal.img, box, cell, shapes, '', cal.white * k)), like = more.filter((r) => r.low && r.count === b.count);
             return like.some(plain) || (b.count >= 10 && b.gap >= 0.1 && like.length === more.length && like.every((r) => r.gap >= 0.1));
         };
-        const clear = (!seen || b.count >= a.count) && (plain(b) || (b.low > 0 && again())), same = seen && b.low > 0 && (a.count === b.count || (all.has(b.count) && b.low >= 0.7)) && (native || !b.four);
+        const clear = (!seen || b.count >= a.count) && (plain(b) || (b.low > 0 && again())), same = seen && b.low > 0 && (native || !b.four) && (a.count === b.count || (b.low >= 0.7 && anywhere(b.count)));
         if (clear || same)
             return { count: b.count, sure: !cut };
         return { count: b.low >= 0.7 || b.count > a.count * 5 || !seen ? b.count : a.count, sure: false };

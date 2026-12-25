@@ -16,6 +16,8 @@
   };
 
   /* ---------------------------------------------------------- Preise und Item-Bilder */
+  /** Preise da, höchstens eine Stunde alt: gut genug, um sie zu zeigen, während die neuen kommen. */
+  const usable = () => !!V.prices && V.league === marketLeague() && Date.now() - V.pricesAt < 3600000;
   const current = () => !!V.prices && V.league === marketLeague() && Date.now() - V.pricesAt < PRICES_FOR;
   let loading = null;
   const loadBook = () => (loading ||= fetchBook().finally(() => { loading = null; }));
@@ -47,7 +49,14 @@
     for (const n of names) if (art[n]) by.set(art[n], [...(by.get(art[n]) || []), n]);
     return [...by].map(([a, n]) => [new URL(`item-art/${a}.webp`, document.baseURI).href, n]);
   }
-  function send(msg, tell) {
+  /** Eins nach dem anderen, sonst nähme ein zweiter Tastendruck dem ersten die Antwort weg. msg als Funktion: null = doch nicht mehr nötig */
+  let line = Promise.resolve();
+  function send(msg, tell, early) {
+    const p = line.then(() => { const m = typeof msg === 'function' ? msg() : msg; return m && ask(m, tell, early); });
+    line = p.catch(() => {});
+    return p;
+  }
+  function ask(msg, tell, early) {
     worker ||= new Worker('stashscan/worker.js', { type: 'module' });
     return new Promise((ok, no) => {
       const end = (f, x) => { clearTimeout(timer); f(x); };
@@ -58,15 +67,16 @@
       worker.onerror = () => stop('worker');
       worker.onmessage = ({ data }) => {
         if (data.icons) { alive(); tell?.(data.icons, data.total); return; }
+        if (data.early) { early?.(data.early); return; }
         if (data.error) end(no, new Error(data.error)); else end(ok, data);
       };
       worker.postMessage(msg);
     });
   }
   /** Preise und Item-Bilder bereitlegen. Beim ersten Mal werden rund 650 kleine Bilder geladen, danach liegen sie auf dem PC. */
-  function prepare() {
+  function prepare(quick = false) {   // quick: Preise von eben reichen, Hauptsache die Bilder sind da
     const league = marketLeague();
-    if (ready && ready.league === league && (!ready.done || current())) return ready.p;
+    if (ready && ready.league === league && (!ready.done || (current() && ready.book === V.prices) || (quick && usable()))) return ready.p;
     const p = (async () => {
       await loadBook();
       const icons = await iconList(), key = JSON.stringify(icons);
@@ -74,7 +84,7 @@
       V.icons = key; V.loading = null;
     })();
     ready = { league, done: false, p };
-    p.then(() => { if (ready?.p === p) ready.done = true; }, () => {});
+    p.then(() => { if (ready?.p === p) Object.assign(ready, { done: true, book: V.prices }); }, () => {});
     p.catch(() => { V.loading = null; if (ready?.p === p) ready = null; });
     return p;
   }
@@ -131,6 +141,92 @@
     if (sums.length) tags.push({ x: 0.022, y: 0.047, size: 0.0145, parts: sums.flatMap(([t, name], k) => { const [v, coin] = inCoins(sumOf(t)); return [{ t: `${k ? '  ' : ''}${name}`, c: '#c9c2b4', small: true }, { t: `${rough(t)}${v}` }, { coin }, ...(coin === 'divine' ? [DIV] : [])]; }) });
     return tags;
   }
+  /* ---------- Preisliste neben dem Tab: erst ein Knopf, dann nach Wert sortiert (Server: stashshot.py, list_card). */
+  let sheet = null;   // {shot, tab, bag, at: tab|bag|all, start, open}
+  const pics = new Map();
+  let waiting = 0;   // Bilder, die noch geladen werden; danach einmal neu zeichnen
+  /** Item-Bild vom eigenen Server; noch nicht da → null und danach neu zeichnen */
+  function pic(name) {
+    const a = V.art?.[name];
+    if (!a) return null;
+    if (!pics.has(a)) { pics.set(a, null); waiting++; fetch(`item-art/${a}.webp`).then((r) => (r.ok ? r.blob() : Promise.reject())).then(createImageBitmap).then((b) => { pics.set(a, b); }).catch(() => {}).finally(() => { if (!--waiting) sendSheet(); }); }
+    return pics.get(a);
+  }
+  const groups = (t) => {
+    const by = new Map();
+    for (const r of t ? rows(t, '') : []) {
+      if (!r.count || r.total == null) continue;
+      const g = by.get(r.name) || { name: r.name, art: r.i.n, count: 0, each: r.each, total: 0, sure: true, more: r.more };
+      g.count += r.count; g.total += r.total; g.sure &&= r.sure;
+      by.set(r.name, g);
+    }
+    return [...by.values()].sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+  };
+  const savedRows = () => everything().filter((g) => g.league === V.league && g.total != null).map((g) => ({ ...g, art: [...g.names][0], where: [...g.tabs].map(([t]) => fullName(t)).join(', ') }));
+  function listCard(H) {
+    const s = sheet, size = OVERLAY.opt().size, lists = [['tab', L('Dieser Tab', 'This tab'), groups(s.tab)], ['bag', L('Inventar', 'Inventory'), groups(s.bag)], ['all', L('Alle Tabs', 'All tabs'), savedRows()]].filter((x) => x[2].length);
+    if (!lists.length) return null;
+    if (!s.open) {
+      const p = GAMECARD.open({ H, size, back: 88, wide: 13 }), key = keyName(V.st?.okey);
+      p.grip(p.W - p.pad + p.u * 0.3, p.y - p.u * 0.15);
+      p.text(L('Liste nach Preis', 'List by price'), { w: 700, c: p.C.gold });
+      p.text(L(`${key} oder klicken`, `${key} or click`), { s: 0.8, c: p.C.dim });
+      const c = p.done(); c.hits = [...c.hits, ['l-open', 0, 0, c.width, c.height]];
+      return c;
+    }
+    const [at, , list] = lists.find((x) => x[0] === s.at) || lists[0], p = GAMECARD.open({ H, size, back: 94, wide: 31 }), { u, pad, inner, W, C } = p, sum = list.reduce((a, g) => a + g.total, 0);
+    const price = (v) => { const [t, coin] = inCoins(v); return `${t} ${coin === 'divine' ? 'div' : 'ex'}`; }, y0 = p.y;
+    const edge = p.grip(W - pad + u * 0.3, y0) - u * 0.3, w1 = p.button(L('Schließen', 'Close'), 'l-close', edge, y0, { right: true });
+    p.put(p.cut(`${L('Summe', 'Total')} ${list.every((g) => g.sure) ? '' : '~'}${price(sum)}`, 1.25, 700, edge - pad - w1 - u), pad, y0 + u * 0.85, { s: 1.25, w: 700, c: C.gold });
+    p.y = y0 + Math.round(u * 2.3);
+    p.row(lists.map(([id, name]) => [`l-${id}`, name, id === at]));
+    const tall = Math.round(u * (at === 'all' ? 2.7 : 2.1)), fit = Math.max(3, Math.floor((H * 0.84 - p.y - u * 3) / tall));
+    s.start = Math.max(0, Math.min(s.start, list.length - fit)); s.fit = fit;
+    const best = list[0].total, xs = [pad + inner, pad + inner - u * 6.2];
+    list.slice(s.start, s.start + fit).forEach((g, i) => {
+      const mid = p.y + tall / 2, big = tall * 0.84, x = pad + big + u * 0.5, c = g.total === best && list.length > 1 ? C.good : g.sure ? C.text : C.warn;
+      if (i % 2 === 0) p.box(pad - u * 0.3, p.y, inner + u * 0.6, tall, 'rgba(255, 255, 255, 0.05)', 0.25);
+      p.img(pic(g.art), pad, mid - big / 2, big);
+      const total = `${g.sure ? '' : '~'}${g.more ? '≥' : ''}${price(g.total)}`, each = g.count > 1 ? `× ${price(g.each)}` : '';
+      p.put(total, xs[0] - p.width(total, 1, 700), mid, { w: 700, c });
+      p.put(each, xs[1] - p.width(each, 0.82), mid, { s: 0.82, c: C.dim });
+      const n = `${g.count.toLocaleString(LOCALE())} `, room = xs[1] - (each ? p.width(each, 0.82) + u * 0.5 : 0) - x, w = p.width(n, 0.95, 700), y = at === 'all' ? mid - u * 0.55 : mid;
+      p.put(n, x, y, { s: 0.95, w: 700, c: C.gold });
+      p.put(p.cut(g.name, 0.95, 400, room - w), x + w, y, { s: 0.95 });
+      if (at === 'all') p.put(p.cut(g.where, 0.78, 400, room), x, mid + u * 0.7, { s: 0.78, c: C.dim });
+      p.y += tall;
+    });
+    if (list.length > fit) p.pager(s.start + 1, Math.min(list.length, s.start + fit), list.length, 'l-prev', 'l-next');
+    p.text(at === 'all' ? L('Stand vom letzten Einlesen in die App', 'As of the last time you read the tabs into the app') : L('Items ohne Listenpreis (z. B. Ausrüstung) stehen nicht hier', 'Items without a list price (like gear) are not listed'), { s: 0.75, c: C.dim });
+    return p.done({ solid: true });
+  }
+  let sheets = Promise.resolve();
+  function sendSheet() {
+    const s = sheet, c = s && listCard(s.shot.h);
+    if (!c) return;
+    // Selbst hingezogen (px, py: Teil der Breite/Höhe), sonst rechts neben dem Stash; ohne Tab links neben dem Inventar
+    const H = s.shot.h, gap = H * 0.012, { px, py } = OVERLAY.opt(), x = px != null ? px * s.shot.w : s.tab ? (s.tab.p[0] + s.tab.p[2]) * H + gap : s.bag.p[0] * H - c.width - gap, b = GAMECARD.pack(c);
+    const url = `api/stash/list?id=${s.shot.id}&x=${Math.round(Math.max(0, Math.min(s.shot.w - c.width, x)))}&y=${Math.round(px != null ? Math.max(0, Math.min(H - c.height, py * H)) : H * 0.07)}&open=${s.open ? 1 : 0}&${b.q}`;
+    sheets = sheets.then(async () => { try { if (!(await (await fetch(url, { method: 'PUT', body: b.body })).json()).ok && sheet === s) sheet = null; } catch { /* dann eben ohne */ } });
+  }
+  /** Preise sind gelesen: Knopf oder gleich die Liste zeigen. Kommt mehrmals (Tab vor Inventar, neue Preise). */
+  function showSheet(shot, tab, bag) {
+    const { panel } = OVERLAY.opt();
+    if (panel === 'off' || (!tab && !bag) || V.st?.gkey == null) { sheet = null; return; }
+    sheet = sheet?.shot.id === shot.id ? Object.assign(sheet, { tab, bag }) : { shot, tab, bag, at: tab ? 'tab' : 'bag', start: 0, open: panel === 'open' };
+    sendSheet();
+  }
+  function listClick(id) {
+    if (!sheet) return;
+    if (id.startsWith('l-m-')) {   // verschoben: linke obere Ecke merken
+      const [x, y] = id.slice(4).split('-').map(Number), round = (v) => Math.round(v * 1e4) / 1e4;
+      D.settings.overlay = { ...(D.settings.overlay || {}), px: round(x / sheet.shot.w), py: round(y / sheet.shot.h) };
+      persist(); return;
+    }
+    const go = id.slice(2), page = Math.max(1, (sheet.fit || 4) - 1), step = { up: -3, down: 3, prev: -page, next: page }[go];   // Mausrad: drei Zeilen, Knopf: eine Seite
+    if (go === 'open') sheet.open = true; else if (step) sheet.start = Math.max(0, sheet.start + step); else { sheet.at = go; sheet.start = 0; }
+    sendSheet();
+  }
   const note = (text, look = 'plain') => [{ x: 0.022, y: 0.047, size: 0.0145, look, parts: [{ t: text }] }];
   /** Hinweis über dem Spiel, geht nach ein paar Sekunden von selbst weg. */
   const flash = (shot, text) => { OVERLAY.show(shot, note(text, 'unsure')); setTimeout(() => { if (V.st?.id === shot.id) OVERLAY.show(shot, []); }, 5000); };
@@ -139,22 +235,42 @@
   async function onShow(st) {
     const my = ++peek, { shot } = st, old = () => my !== peek;
     if (!shot) return;                                                       // kein Bild → dann gibt es auch kein Overlay dafür
-    const slow = setTimeout(() => { if (!old()) OVERLAY.show(shot, note(L('Wird gelesen …', 'Reading …'))); }, 600);
+    const slow = setTimeout(() => { if (!old()) OVERLAY.show(shot, note(L('Wird gelesen …', 'Reading …'))); }, 1000);
+    pressed = Date.now();
     const done = (fn) => { clearTimeout(slow); if (!old()) fn(); };
-    let trouble = '';
-    const o = OVERLAY.opt(), put = (tags) => done(() => { OVERLAY.show(shot, tags); if (o.stay < 60) setTimeout(() => { if (V.st?.id === shot.id) OVERLAY.show(shot, []); }, o.stay * 1000); });
+    let trouble = '', later = null;   // later: Preisliste zeigen, sobald die Schilder da sind
+    const o = OVERLAY.opt(), until = o.stay < 60 ? Date.now() + o.stay * 1000 : Infinity;
+    let hide = 0;
+    const put = (tags) => done(() => {
+      OVERLAY.show(shot, tags);
+      later?.(); later = null;
+      if (o.stay < 60 && !hide) hide = setTimeout(() => { if (V.st?.id === shot.id) OVERLAY.show(shot, []); }, o.stay * 1000);
+    });
     try {
-      await loadBook();
+      // Preise von eben reichen für die Anzeige; sind sie älter als 10 Minuten, kommen die neuen gleich danach
+      let news = current() ? null : loadBook();
+      if (!usable()) { await news; news = null; }
+      news?.then(() => prepare()).catch(() => {});   // auch neue Items kennen
       if (!V.art) V.art = await call('api/stash/art');
+      const again = (tags) => news?.then(() => { if (!old() && V.st?.id === shot.id && Date.now() < until) put(tags()); }, () => {});
+      const coins = OVERLAY.loadCoins(V.art), at = new Date(shot.at * 1000).toISOString();
+      const stashTags = (r) => { const tab = record(r, false, at), bag = record(r, true, at); if (!r.favours) later = () => showSheet(shot, tab, bag); return itemTags(tab, bag, r.favours); };
+      // Remnant-Liste und Stash gleichzeitig lesen; was zu sehen ist, zeigt sich von selbst
+      let isList = !o.list ? false : null, first = null;
+      const items = !o.stash && !o.bag && !o.ritual ? null : prepare(true).then(() => send(() => (isList || old() ? null : { read: shotUrl(shot), w: shot.w, h: shot.h, early: true }), null, (r) => { first = r; if (isList === false && !old()) showFirst(); }));
+      items?.catch(() => {});   // wird unten abgewartet
+      const showFirst = () => { const tags = first && stashTags(first); if (tags?.length) coins.then(() => { if (first) put(tags); }); };
       const list = !o.list ? [] : await readList(shot).catch((e) => { if (/^(gone|black)$/.test(e.message)) throw e; trouble = e.message; return []; });
       if (old()) return;
-      await OVERLAY.loadCoins(V.art);
-      if (list.some((r) => r.is)) { put(listTags(list)); return; }
-      if (!o.stash && !o.bag && !o.ritual) { done(() => flash(shot, trouble === 'ocr' ? ERR.ocr() : L('Keine Remnant-Liste gefunden', 'No Remnant list found'))); return; }
-      await prepare();
-      const { result } = await send({ read: shotUrl(shot), w: shot.w, h: shot.h });
-      const at = new Date(shot.at * 1000).toISOString(), tags = itemTags(record(result, false, at), record(result, true, at), result.favours);
-      if (tags.length) put(tags); else done(() => flash(shot, trouble === 'ocr' ? ERR.ocr() : result.items.length ? L('Nichts gefunden, was nach deinen Einstellungen gezeigt wird', 'Nothing found that your settings show') : L('Nichts mit Listenpreis gefunden', 'Nothing with a list price found')));
+      isList = list.some((r) => r.is);
+      await coins;
+      if (isList) { put(listTags(list)); again(() => listTags(list)); return; }
+      if (!items) { done(() => flash(shot, trouble === 'ocr' ? ERR.ocr() : L('Keine Remnant-Liste gefunden', 'No Remnant list found'))); return; }
+      showFirst();
+      const { result } = await items;
+      first = null;
+      const tags = stashTags(result);
+      if (tags.length) { put(tags); again(() => stashTags(result)); } else done(() => flash(shot, trouble === 'ocr' ? ERR.ocr() : result.items.length ? L('Nichts gefunden, was nach deinen Einstellungen gezeigt wird', 'Nothing found that your settings show') : L('Nichts mit Listenpreis gefunden', 'Nothing with a list price found')));
     } catch (e) { done(() => flash(shot, (ERR[e.message] || ERR.other)())); } finally { clearTimeout(slow); }
   }
 
@@ -345,6 +461,7 @@
   const active = (st) => !!st && (st.on || (st.overlay && !!st.okey));   // ohne okey: Server von vor der zweiten Taste
   function take(st) {
     V.st = st; last = st.id;
+    window.GUIDE_OV?.status(st);
     if (active(st)) listen();
     draw();
   }
@@ -357,7 +474,7 @@
     } catch (e) { V.st = { supported: e.status !== 404, old: e.status === 404 }; draw(); }
   }
   async function set(change) {
-    try { take(await call('api/stash', change)); if (change.on || change.overlay) prepare().catch(() => {}); return true; } catch (e) { toast(e.message === 'same key' ? L('Diese Taste ist schon für das andere eingestellt.', 'This key is already set for the other one.') : L(`Ging nicht: ${e.message}`, `That did not work: ${e.message}`)); return false; }
+    try { take(await call('api/stash', change)); if (change.on || change.overlay) prepare().catch(() => {}); return true; } catch (e) { toast(e.message === 'same key' ? L('Diese Taste ist im Companion schon für etwas anderes eingestellt.', 'This key is already used for something else in the companion.') : L(`Ging nicht: ${e.message}`, `That did not work: ${e.message}`)); return false; }
   }
 
   /* ---------------------------------------------------------- Werte */
@@ -380,6 +497,18 @@
         names, each, img: low?.[1].img, total: each == null ? null : each * i.c };
     });
   }
+  /** Klick auf ein Item → Preisverlauf wie auf der Preise-Seite. Nur, was poe.ninja mit Preis führt. */
+  const histAttrs = (names, league) => { const has = names.filter((n) => V.prices?.has(n)); return has.length ? `data-action="sv-hist" data-league="${esc(league)}" data-names="${esc(has.join('|'))}"` : ''; };
+  async function priceHistory(a) {
+    const league = a.dataset.league, names = a.dataset.names.split('|').filter((n) => V.prices.has(n)), key = (n) => `${V.prices.get(n).type}|${V.prices.get(n).id}`;
+    if (!names.length) return;
+    try { await Promise.all([...new Set(names.map((n) => V.prices.get(n).type))].map((type) => loadPrices(type, false, league))); } catch { toast(L('Preisverlauf konnte nicht geladen werden', 'Could not load the price history')); return; }
+    if (!el || $('#modal-root').children.length) return;   // inzwischen woanders
+    const items = names.filter((n) => { const p = V.prices.get(n); return MARKET.cache[`${league}|${p.type}`].data.items.some((i) => i.id === p.id); });
+    if (!items.length) { toast(L('In dieser Liga hat poe.ninja dafür keine Preise', 'poe.ninja has no prices for it in this league')); return; }
+    openHistory(key(cheapest(items)[0]), { league, others: items.sort((x, y) => x.localeCompare(y, 'en', { numeric: true })).map((n) => [key(n), n]) });
+  }
+  const nameHtml = (name, attrs) => (attrs ? `<button class="mk-name" ${attrs} title="${L('Preisverlauf', 'Price history')}">${esc(name)}</button>` : esc(name));
   const rough = (t) => (t.items.some((i) => i.u) ? '~' : '');   // Menge nicht sicher erkannt
   const sumOf = (t) => rows(t, '').reduce((a, r) => a + (r.total || 0), 0);
 
@@ -397,8 +526,9 @@
     ${s.on && s.error === 'key' ? taken('key') : ''}`;
   }
   /** Knopf zum Ändern einer Taste und Hinweis, wenn sie belegt ist (auch für die Seite „Overlay“) */
-  const keyHtml = (k) => `<button class="btn btn-sm ${V.record === k ? 'btn-primary' : ''}" data-action="sv-key" data-key="${k}" title="${L('Taste ändern', 'Change the key')}">${V.record === k ? L('Taste drücken …', 'Press a key …') : esc(V.st[k].replaceAll('+', ' + '))}</button>`;
-  const taken = (k) => `<p class="sv-bad">${L(`${esc(V.st[k])} gehört schon einem anderen Programm. Wähle eine andere Taste.`, `${esc(V.st[k])} is already used by another program. Pick another key.`)}</p>`;
+  const keyName = (k) => (k || '').replaceAll('+', ' + ').replace('Ctrl', L('Strg', 'Ctrl')).replace('Shift', L('Umschalt', 'Shift'));
+  const keyHtml = (k) => `<button class="btn btn-sm ${V.record === k ? 'btn-primary' : ''}" data-action="sv-key" data-key="${k}" title="${L('Taste ändern', 'Change the key')}">${V.record === k ? L('Taste drücken …', 'Press a key …') : esc(keyName(V.st[k]))}</button>`;
+  const taken = (k) => `<p class="sv-bad">${L(`${esc(keyName(V.st[k]))} gehört schon einem anderen Programm. Wähle eine andere Taste.`, `${esc(keyName(V.st[k]))} is already used by another program. Pick another key.`)}</p>`;
   const ERR = {
     capture: () => L('Vom Spielfenster kam kein Bild. Drück die Taste nochmal.', 'There was no picture of the game window. Press the key again.'),
     black: () => L('Das Bild war schwarz. Stelle im Spiel unter Grafik „Fenster-Vollbild“ (Windowed Fullscreen) ein.', 'The picture was black. Set the game to “Windowed Fullscreen” in its graphics options.'),
@@ -420,7 +550,7 @@
     const [px, py, pw, ph] = t.p, [W, H] = t.px, best = Math.max(...list.map((r) => r.total ?? 0)), alt = esc(where === 'tab' ? t.name || L('Stash-Tab', 'Stash tab') : L('Inventar', 'Inventory'));
     return `<figure class="sv-pic" style="aspect-ratio:${W}/${H};--w:${W}px">${t.bmp ? `<canvas data-pic="${where}" width="${W}" height="${H}" role="img" aria-label="${alt}"></canvas>` : `<img class="sv-shot" ${PC ? '' : 'crossorigin="anonymous"'} ${imgSrc(t.img)} alt="${alt}">`}
       ${list.map((r) => { const { x, y, w, h } = r.i, pc = (v) => `${(v * 100).toFixed(2)}%`;
-        return `<span class="sv-cell ${V.mark && r.name === V.mark ? 'found' : ''}" data-k="${r.k}" style="left:${pc((x - px) / pw)};top:${pc((y - py) / ph)};width:${pc(w / pw)};height:${pc(h / ph)}" title="${esc(`${r.count} × ${r.name}`)}">${r.total == null ? '' : `<b class="${!r.sure ? 'unsure' : r.total === best && list.length > 1 ? 'best' : ''}">${label(r, t)}</b>`}</span>`; }).join('')}</figure>`;
+        return `<span class="sv-cell ${V.mark && r.name === V.mark ? 'found' : ''}" data-k="${r.k}" ${histAttrs(r.names, t.league)} style="left:${pc((x - px) / pw)};top:${pc((y - py) / ph)};width:${pc(w / pw)};height:${pc(h / ph)}" title="${esc(`${r.count} × ${r.name}`)}">${r.total == null ? '' : `<b class="${!r.sure ? 'unsure' : r.total === best && list.length > 1 ? 'best' : ''}">${label(r, t)}</b>`}</span>`; }).join('')}</figure>`;
   }
   /** Ein Tab oder das Inventar: Bild mit Werten, daneben die Liste. */
   function side(t, where, title, extra = '') {
@@ -429,12 +559,12 @@
     const sorted = [...list].sort((a, b) => (b.total ?? -1) - (a.total ?? -1));
     return `<section class="sv-side"><h2><span class="sv-title">${title}</span>${list.length ? `<span class="sv-sum">${unsure ? '~' : ''}${money(sum, ex)}</span>` : ''}</h2>${extra}
       <div class="sv-two"><div>${picture(t, where, list)}<p class="sv-pick" data-pick="${where}" role="status"></p></div>
-      ${list.length ? `<div class="sv-list">${sorted.map((r) => `<div class="sv-row ${r.sure ? '' : 'unsure'} ${V.mark && r.name === V.mark ? 'found' : ''}" data-k="${r.k}">
+      ${list.length ? `<div class="sv-list">${sorted.map((r) => { const open = histAttrs(r.names, t.league); return `<div class="sv-row ${r.sure ? '' : 'unsure'} ${V.mark && r.name === V.mark ? 'found' : ''}" data-k="${r.k}" ${open}>
         ${r.img ? `<img src="${esc(r.img)}" alt="" onerror="this.style.visibility='hidden'">` : '<i></i>'}
-        <span class="sv-name">${esc(r.name)}${r.more ? `<small>${r.gem ? L('Das Level ist nicht erkennbar, der billigste Preis zählt', 'The level cannot be seen, the cheapest price counts') : L(`oder ${r.more} andere mit demselben Bild, der billigste zählt`, `or ${r.more} more with the same picture, the cheapest counts`)}</small>` : ''}</span>
+        <span class="sv-name">${nameHtml(r.name, open)}${r.more ? `<small>${r.gem ? L('Das Level ist nicht erkennbar, der billigste Preis zählt', 'The level cannot be seen, the cheapest price counts') : L(`oder ${r.more} andere mit demselben Bild, der billigste zählt`, `or ${r.more} more with the same picture, the cheapest counts`)}</small>` : ''}</span>
         <input type="number" min="0" max="99999" value="${r.count}" data-sv-count="${r.k}" aria-label="${L('Anzahl', 'Amount')}">
         <span class="sv-each">${r.each == null ? '' : `× ${money(r.each, ex)}`}</span>
-        <span class="sv-total">${r.total == null ? L('kein Preis', 'no price') : money(r.total, ex)}</span></div>`).join('')}</div>`
+        <span class="sv-total">${r.total == null ? L('kein Preis', 'no price') : money(r.total, ex)}</span></div>`; }).join('')}</div>`
         : `<div class="empty">${L('Hier liegt nichts mit festem Preis. Ausrüstung, Waystones und Tablets haben keinen Listenpreis.', 'Nothing here has a list price. Gear, waystones and tablets have none.')}</div>`}</div>
       <p class="muted small">${esc(t.league)} · ${L('Gelesen', 'Read')} ${when(t.at)} · ${fresh(t) ? priced() : L('Preise von damals (poe.ninja)', 'Prices from that time (poe.ninja)')}
         ${unsure ? ` · ${L('~ = Menge nicht sicher erkannt, du kannst sie in der Liste ändern', '~ = amount not certain, you can change it in the list')}` : ''}
@@ -473,13 +603,13 @@
       ${L('Gesucht wird nach dem englischen Namen, mit dem Stand vom letzten Lesen. Ausrüstung, Waystones und Tablets werden nicht erfasst.', 'The search uses what was there when you last read each tab. Gear, waystones and tablets are not recorded.')}`
       : L('In deinen gelesenen Tabs liegt nichts mit Listenpreis.', 'Nothing in the tabs you have read has a list price.')}</div>`;
     return `<p class="muted small">${hits.length === 1 ? L('1 Item', '1 item') : L(`${hits.length} verschiedene Items`, `${hits.length} different items`)}</p>
-      <div class="sv-list sv-every">${hits.map((g) => `<div class="sv-row">
+      <div class="sv-list sv-every">${hits.map((g) => { const open = histAttrs([...g.names], g.league); return `<div class="sv-row" ${open}>
         ${g.img ? `<img src="${esc(g.img)}" alt="" onerror="this.style.visibility='hidden'">` : '<i></i>'}
-        <span class="sv-name">${esc(g.name)}${g.gem ? `<small>${L('Das Level ist nicht erkennbar, der billigste Preis zählt', 'The level cannot be seen, the cheapest price counts')}</small>` : g.more ? `<small>${L(`oder ${g.more} andere mit demselben Bild, der billigste zählt`, `or ${g.more} more with the same picture, the cheapest counts`)}</small>` : ''}
+        <span class="sv-name">${nameHtml(g.name, open)}${g.gem ? `<small>${L('Das Level ist nicht erkennbar, der billigste Preis zählt', 'The level cannot be seen, the cheapest price counts')}</small>` : g.more ? `<small>${L(`oder ${g.more} andere mit demselben Bild, der billigste zählt`, `or ${g.more} more with the same picture, the cheapest counts`)}</small>` : ''}
           <span class="sv-in">${[...g.tabs].map(([t, n]) => `<button class="sv-go" data-action="sv-go" data-id="${t.id}" data-item="${esc(g.name)}" title="${L('Im Tab zeigen', 'Show in the tab')}">${esc(fullName(t))}${g.tabs.size > 1 ? ` <b>${n.toLocaleString(LOCALE())}</b>` : ''}</button>`).join('')}${g.league === here ? '' : `<small>${esc(g.league)}</small>`}</span></span>
         <strong class="sv-count ${g.sure ? '' : 'unsure'}">${g.sure ? '' : '~'}${g.count.toLocaleString(LOCALE())}</strong>
         <span class="sv-each">${g.each == null ? '' : `× ${money(g.each, g.ex)}`}</span>
-        <span class="sv-total">${g.total == null ? L('kein Preis', 'no price') : money(g.total, g.ex)}</span></div>`).join('')}</div>`;
+        <span class="sv-total">${g.total == null ? L('kein Preis', 'no price') : money(g.total, g.ex)}</span></div>`; }).join('')}</div>`;
   }
   const allView = () => `<section class="sv-side"><label class="search inline-search">${icon('search')}<input id="sv-q" type="search" autocomplete="off" placeholder="${L('Habe ich …? Item suchen', 'Do I have …? Search an item')}" value="${esc(V.q)}"></label>
     <div data-sv-every>${allRows()}</div>${V.prices ? `<p class="muted small">${priced()}</p>` : ''}</section>`;
@@ -556,12 +686,12 @@
     const k = ev.target.closest?.('.sv-page [data-k]')?.dataset.k;
     for (const x of el.querySelectorAll('[data-k]')) x.classList.toggle('hot', x.dataset.k === k);
   });
-  // Antippen eines Items im Bild: Name und Wert darunter (am Handy ist für die Werte auf dem Bild kein Platz)
+  // Antippen eines Items im Bild: Name und Wert darunter (am Handy ist für die Werte auf dem Bild kein Platz), dort dann der Preisverlauf. Maus: gleich der Preisverlauf
   document.addEventListener('click', (ev) => {
-    const cell = ev.target.closest?.('.sv-cell'), out = cell && el && $(`[data-pick="${cell.dataset.k.split('-')[0]}"]`, el);
+    const cell = (byTouch() || !ev.target.closest?.('[data-action="sv-hist"]')) && ev.target.closest?.('.sv-cell'), out = cell && el && $(`[data-pick="${cell.dataset.k.split('-')[0]}"]`, el);
     if (!out) return;
     const total = $(`.sv-row[data-k="${cell.dataset.k}"] .sv-total`, el);
-    out.innerHTML = `<strong>${esc(cell.title)}</strong> ${total?.innerHTML || ''}`;
+    out.innerHTML = `<strong>${esc(cell.title)}</strong> ${total?.innerHTML || ''}${cell.dataset.names ? ` <button class="btn btn-sm" data-action="sv-hist" data-league="${esc(cell.dataset.league)}" data-names="${esc(cell.dataset.names)}">${icon('activity')}${L('Preisverlauf', 'Price history')}</button>` : ''}`;
   });
   // Taste aufnehmen: F-Tasten allein, Buchstaben und Ziffern nur mit Strg oder Alt
   window.addEventListener('keydown', async (ev) => {
@@ -587,6 +717,7 @@
     },
     /** Von der Gesamtliste zum Item in seinem Tab. „Alle Tabs“ behält die Suche. */
     'sv-go': (a) => { V.open = a.dataset.id; V.mark = a.dataset.item; localStorage.setItem('poe2c.stashtab', V.open); draw(); $('.sv-side', el)?.scrollIntoView({ block: 'start' }); const row = $('.sv-row.found', el), box = row?.parentElement; if (box) box.scrollTop = row.offsetTop - box.offsetTop - 60; },
+    'sv-hist': (a, ev) => { if (!ev.target.closest('input') && !(byTouch() && a.matches('.sv-cell'))) priceHistory(a); },
     'sv-edit': () => { const t = tabById(V.open); if (t) tabDialog(t); },
   });
   const book = () => loadBook().then(repaint, () => {});   // ohne Preise gelten die vom Lesen
@@ -598,12 +729,14 @@
   }
   /** Solange die Seite zu sehen ist, bleiben die Preise von selbst aktuell. */
   const keepCurrent = () => { if (el && !document.hidden && D?.stash.length && !V.busy) { if (current()) repaint(); else book(); } };
-  setInterval(keepCurrent, 60000);
+  /** Wer die Preise im Spiel benutzt, bekommt sie auch dort aktuell: bis eine halbe Stunde nach dem letzten Tastendruck. */
+  let pressed = 0;
+  setInterval(() => { keepCurrent(); if (V.st?.overlay && Date.now() - pressed < 1800000 && !current()) prepare().catch(() => {}); }, 60000);
   window.addEventListener('focus', keepCurrent);
   document.addEventListener('visibilitychange', keepCurrent);
 
   /** Für die Seite „Overlay“ (overlaypage.js) */
-  window.STASHVAL = { V, start, keyHtml, taken, listTags, itemTags, ready: async () => { await loadBook(); V.art ||= await call('api/stash/art'); } };
+  window.STASHVAL = { V, start, keyHtml, keyName, taken, listTags, itemTags, listClick, listCard: (s, H) => { const old = sheet; sheet = s; try { return listCard(H); } finally { sheet = old; } }, ready: async () => { await loadBook(); V.art ||= await call('api/stash/art'); } };
 
   PAGES.stashval = {
     mount(e) {

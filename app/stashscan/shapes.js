@@ -51,7 +51,9 @@ function resample(t, s) {
             ringSum += ring[y * w + x];
         }
     }
-    return { digit: t.digit, w, h, ink, ring, inkSum, ringSum };
+    // PoE2 Companion: only the pixels that count, side by side (same numbers, faster)
+    const pick = (src) => { const used = [...src.keys()].filter((i) => src[i]); return { v: Float32Array.from(used, (i) => src[i]), x: Int32Array.from(used, (i) => i % w), y: Int32Array.from(used, (i) => Math.floor(i / w)) }; };
+    return { digit: t.digit, w, h, ink: pick(ink), ring: pick(ring), inkSum, ringSum };
 }
 /** The templates of a set, resampled for frames of one height. */
 export class TemplateReader {
@@ -99,21 +101,23 @@ export class TemplateReader {
         // under its stroke and the outline-ness under its outline, each as a
         // share of the template's, and how much of the stroke under the template
         // it covers (a 3 laid over an 8 covers only part of it), averaged.
-        const agreement = (t, x, y) => {
+        // `least`: nothing up to this is of interest, so the rest isn't worked out.
+        const sum = (part, plane, from) => { const { v, x, y } = part; let s = 0; for (let i = 0; i < v.length; i++)
+            s += v[i] * plane[from + y[i] * aw + x[i]]; return s; };
+        const agreement = (t, x, y, least) => {
             if (x < 0 || y < 0 || x + t.w > aw || y + t.h > ah)
                 return 0;
-            let si = 0;
-            let sr = 0;
+            const from = y * aw + x, si = sum(t.ink, ink, from);
+            if ((si / t.inkSum + 1.001 + 1) / 3 <= least)
+                return 0;
+            const sr = sum(t.ring, dark, from);
+            if ((si / t.inkSum + sr / t.ringSum + 1) / 3 <= least)
+                return 0;
             let all = 0;
             for (let j = 0; j < t.h; j++) {
                 const row = (y + j) * aw + x;
-                const trow = j * t.w;
-                for (let i = 0; i < t.w; i++) {
-                    const v = ink[row + i];
-                    si += t.ink[trow + i] * v;
-                    sr += t.ring[trow + i] * dark[row + i];
-                    all += v;
-                }
+                for (let i = 0; i < t.w; i++)
+                    all += ink[row + i];
             }
             const covered = all > 0 ? Math.min(1, si / all) : 0;
             return (si / t.inkSum + sr / t.ringSum + covered) / 3;
@@ -125,8 +129,8 @@ export class TemplateReader {
             const x1 = Math.max(x0 + SLACK, x0 + rect.w - (t.w - 2 * RING) + SLACK);
             for (let y = y0 - SLACK - 1; y <= y0 + SLACK + 1; y++) {
                 for (let x = x0 - SLACK; x <= x1; x++) {
-                    const v = agreement(t, x, y);
-                    if (v > (best.get(t.digit) ?? 0))
+                    const least = best.get(t.digit) ?? 0, v = agreement(t, x, y, least);
+                    if (v > least)
                         best.set(t.digit, v);
                 }
             }

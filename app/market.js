@@ -276,7 +276,7 @@ Object.assign(ACTIONS, {
   'market-fav': (a) => {
     const k = a.dataset.key, list = favs();
     D.settings.marketFav = list.includes(k) ? list.filter((x) => x !== k) : [...list, k];
-    persist(); marketPage($('#content'));
+    persist(); if (view.type === 'prices') marketPage($('#content'));   // der Stern im Preisverlauf geht auch auf anderen Seiten
   },
   'market-unit': (a) => { D.settings.marketUnit = a.dataset.unit; persist(); marketPage($('#content')); },
   'market-refresh': () => showMarket(true),
@@ -399,9 +399,9 @@ function leagueStart(divine) {
 }
 const withDays = (pts, start) => pts.map((p) => ({ ...p, d: Math.round((Date.parse(p.t) - start) / 864e5) }));   // d = 0 am ersten Tag
 
-async function loadOldLeagues(type, slug) {
+async function loadOldLeagues(type, slug, past) {
   const cur = marketLeague();
-  if (MARKET.past || ENDLESS.test(cur)) return [];   // frühere Liga ausgewählt → nur ihr eigener Verlauf
+  if (past || ENDLESS.test(cur)) return [];   // frühere Liga ausgewählt → nur ihr eigener Verlauf
   const hc = !!MARKET.leagues?.find((l) => l.name === cur)?.hardcore;
   return Promise.all((await loadPastLeagues()).filter((l) => !!l.hardcore === hc && l.name !== cur).slice(0, 3).map(async (l, i) => {
     const o = { name: l.name, color: HIST_COLORS[i] };
@@ -424,21 +424,26 @@ function outlook(o, today) {
   return `<div class="mk-old">${head}<div class="mk-hstats">${cell(day(today), base)}${[7, 14, 30].map((k) => cell(day(today + k), at(today + k), base)).join('')}${top ? cell(`${L('Höchster', 'Highest')} (${day(top.d)})`, top, base) : ''}</div></div>`;
 }
 
-function openHistory(key) {
+/** league: andere Liga als die der Preise-Seite; others: [[key, Name]] Items mit demselben Bild zum Umschalten (Stash-Wert) */
+function openHistory(key, { league = shownLeague(), others = [] } = {}) {
   const [type, id] = [key.slice(0, key.indexOf('|')), key.slice(key.indexOf('|') + 1)];
-  const item = MARKET.cache[`${shownLeague()}|${type}`]?.data.items.find((i) => i.id === id);
+  const item = MARKET.cache[`${league}|${type}`]?.data.items.find((i) => i.id === id);
   if (!item) return;
+  const past = league !== marketLeague();
   const want = D.settings.marketUnit || 'divine';
   // eine Währung in sich selbst gemessen ist immer 1 → andere Einheit
-  const c = HIST.cur = { key, type, item, unit: want !== id ? want : id === 'divine' ? 'exalted' : 'divine', range: 0 };
+  const c = HIST.cur = { key, type, item, league, past, unit: want !== id ? want : id === 'divine' ? 'exalted' : 'divine', range: 0 };
   const m = openModal(`<div class="modal-head mk-hh">${item.image ? `<img src="${esc(marketImg(item.image))}" alt="">` : ''}<h2>${esc(item.name)}</h2>
       <button class="mk-fav" data-action="hist-fav">${icon('star')}</button>
       <button class="icon-btn" data-action="close-modal" title="${L('Schließen', 'Close')}" aria-label="${L('Schließen', 'Close')}">${icon('x')}</button></div>
+    ${others.length > 1 ? `<label class="mk-which"><span>${L('Im Stash sehen diese Items gleich aus:', 'These items look the same in the stash:')}</span><select class="select" id="mk-which">${others.map(([k, n]) => `<option value="${esc(k)}" ${k === key ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : ''}
     ${isTouch() && hasTip(item.name) ? `<details class="mk-what"><summary>${L('Was macht das Item?', 'What does it do?')}</summary><div class="gm-tip">${priceTip(item.name)}</div></details>` : ''}
     <div class="modal-body" id="mk-hist"><div class="loading-box"><span class="spinner"></span>${L('Lade Preisverlauf …', 'Loading price history …')}</div></div>`);
   m.classList.add('mk-hist-modal');
   histStar();
-  Promise.all([loadHistory(type, histSlug(item)), loadHistory('Currency', 'divine-orb'), loadOldLeagues(type, histSlug(item)).catch(() => [])])
+  const which = $('#mk-which', m);
+  if (which) which.onchange = () => { openHistory(which.value, { league, others }); $('#mk-which')?.focus(); };
+  Promise.all([loadHistory(type, histSlug(item), league), loadHistory('Currency', 'divine-orb', league), loadOldLeagues(type, histSlug(item), past).catch(() => [])])
     .then(([data, divine, old]) => { Object.assign(c, { data, divine, old }); }, (err) => { c.error = err.message; })
     .then(() => { if (HIST.cur === c) drawHistory(); });
 }
@@ -477,12 +482,12 @@ function drawHistory() {
       <div class="seg">${Object.entries(UNITS).filter(([k]) => k !== c.item.id).map(([k, n]) => `<button class="${k === c.unit ? 'on' : ''}" aria-pressed="${k === c.unit}" data-action="hist-unit" data-unit="${k}">${n}</button>`).join('')}</div>
       ${ranges.length > 1 ? `<div class="seg">${ranges.map((r) => `<button class="${r === range ? 'on' : ''}" aria-pressed="${r === range}" data-action="hist-range" data-range="${r}">${r ? L(`${r} Tage`, `${r} days`) : L('Alles', 'All')}</button>`).join('')}</div>` : ''}</div>
     <div class="mk-hstats">
-      ${stat(MARKET.past ? L('Am Ende', 'At the end') : L('Aktuell', 'Current'), fmtNum(last.v), unit)}
+      ${stat(c.past ? L('Am Ende', 'At the end') : L('Aktuell', 'Current'), fmtNum(last.v), unit)}
       ${stat(`${L('Seit', 'Since')} ${histDate(first.t)}`, pts.length > 1 ? `${chg > 0 ? '+' : ''}${fmtNum(chg)} %` : '–', `${L('von', 'from')} ${fmtNum(first.v)}`, pts.length > 1 ? `chg ${chg >= 0 ? 'up' : 'down'}` : '')}
       ${stat(L('Tiefster Wert', 'Lowest'), fmtNum(lo.v), histDate(lo.t))}
       ${stat(L('Höchster Wert', 'Highest'), fmtNum(hi.v), histDate(hi.t))}
     </div>
-    ${old.length ? `<div class="mk-legend"><span class="mk-lg"><i></i>${esc(shownLeague())}</span><span class="muted small">${L('Vergleichen mit', 'Compare with')}</span>${old.map((o) => {
+    ${old.length ? `<div class="mk-legend"><span class="mk-lg"><i></i>${esc(c.league)}</span><span class="muted small">${L('Vergleichen mit', 'Compare with')}</span>${old.map((o) => {
     const on = shown.includes(o);
     return `<button class="chip ${on ? 'on' : ''}" aria-pressed="${on}" data-action="hist-league" data-name="${esc(o.name)}"><i style="background:${o.color}"></i>${esc(o.name)}</button>`;
   }).join('')}</div>` : ''}
@@ -492,7 +497,7 @@ function drawHistory() {
     : c.old.length ? `<p class="muted small">${c.old.every((o) => o.failed) ? L('Die Werte früherer Ligen konnten nicht geladen werden.', 'Could not load the values of earlier leagues.') : L('poe.ninja hat zu diesem Item keine Werte aus früheren Ligen.', 'poe.ninja has no values from earlier leagues for this item.')}</p>` : ''}
     <details class="mk-htable"><summary>${L('Als Tabelle', 'As a table')}</summary><div><table class="lv-table"><thead><tr><th>${L('Tag', 'Day')}</th><th>${L('Preis', 'Price')} (${unit})</th><th>${L('Volumen', 'Volume')} (${unit})</th></tr></thead><tbody>
       ${pts.slice().reverse().map((x) => `<tr><td>${histDate(x.t, { day: 'numeric', month: 'short', year: 'numeric' })}</td><td>${fmtNum(x.v)}</td><td>${fmtNum(x.vol)}</td></tr>`).join('')}</tbody></table></div></details>
-    <p class="muted small">${esc(shownLeague())} · ${L('Quelle: poe.ninja, ein Wert pro Tag.', 'Source: poe.ninja, one value per day.')}${main !== c.unit ? ` ${L(`Wird am meisten gegen ${UNITS[main] || main} gehandelt, hier mit dem Kurs des jeweiligen Tages in ${unit} umgerechnet. Die Prozentzahl in der Liste gilt für ${UNITS[main] || main} und kann deshalb abweichen.`, `Mostly traded for ${UNITS[main] || main}, converted to ${unit} here at each day’s rate. The percentage in the list is measured in ${UNITS[main] || main}, so it can differ.`)}` : ''}</p>`;
+    <p class="muted small">${esc(c.league)} · ${L('Quelle: poe.ninja, ein Wert pro Tag.', 'Source: poe.ninja, one value per day.')}${main !== c.unit ? ` ${L(`Wird am meisten gegen ${UNITS[main] || main} gehandelt, hier mit dem Kurs des jeweiligen Tages in ${unit} umgerechnet. Die Prozentzahl in der Liste gilt für ${UNITS[main] || main} und kann deshalb abweichen.`, `Mostly traded for ${UNITS[main] || main}, converted to ${unit} here at each day’s rate. The percentage in the list is measured in ${UNITS[main] || main}, so it can differ.`)}` : ''}</p>`;
   const el = $('#mk-chart');
   HIST.ro?.disconnect();
   HIST.ro = new ResizeObserver(() => { if (el.isConnected && Math.abs(el.clientWidth - (el._w || 0)) > 1) histChart(el, pts, unit, lines); });
@@ -524,7 +529,7 @@ function histChart(el, pts, unit, lines = []) {
   const labels = cmp ? Array.from({ length: n }, (_, d) => d).filter((d) => d === 0 || (d + 1) % step === 0).filter((d) => d === 0 || d >= step * 0.6).map((d) => [xd(d), `${L('Tag', 'Day')} ${d + 1}`])
     : pts.filter((_, i) => (pts.length - 1 - i) % step === 0).map((p) => [x(p), histDate(p.t)]);
   // Haltepunkte fürs Ablesen: jeder Tag, an dem es irgendeinen Wert gibt
-  const all = [{ name: shownLeague(), color: 'var(--gold)', pts }, ...lines];
+  const all = [{ name: HIST.cur.league, color: 'var(--gold)', pts }, ...lines];
   const stops = [...new Set(every.map((p) => p.d))].sort((a, b) => a - b).map((d) => ({ d, hits: all.map((l) => ({ l, p: l.pts.find((p) => p.d === d) })).filter((h) => h.p) }));
   el.innerHTML = `<svg width="${W}" height="${vTop + VH + 18}" aria-hidden="true">
       ${ticks.map((t) => `<line class="grid" x1="${left}" x2="${W - right}" y1="${y(t)}" y2="${y(t)}"/><text x="${left - 8}" y="${y(t) + 4}" text-anchor="end">${t ? fmtNum(t) : 0}</text>`).join('')}

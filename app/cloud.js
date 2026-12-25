@@ -168,7 +168,7 @@ const CLOUD = (() => {
     for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822519); }
     return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + s.length.toString(36);
   }
-  const empty = (d) => !d || !['entries', 'trees', 'atlas', 'todos', 'crafts', 'searches', 'stash'].some((k) => d[k]?.some((x) => k !== 'entries' || !isStarter(x)));
+  const empty = (d) => !d || !['entries', 'trees', 'atlas', 'todos', 'crafts', 'searches', 'stash', 'campaign'].some((k) => d[k]?.some((x) => k !== 'entries' || !isStarter(x)));
 
   /* -------------------------------------------------------- Bilder */
   const imgUrl = (file) => session ? `${BASE}/storage/v1/object/public/companion/${session.user.id}/${encodeURIComponent(file)}` : '';

@@ -13,9 +13,20 @@ const K = FINE / SIG;
 const USED = Array.from({ length: FINE * FINE }, (_, p) => p).filter((p) => compared(Math.floor((p % FINE) / K), Math.floor(p / FINE / K)));
 /** The brightness of the compared part, average 0 and length 1. */
 function light(fine) {
-    const v = Float32Array.from(USED, (p) => fine[p * 3] * 0.3 + fine[p * 3 + 1] * 0.59 + fine[p * 3 + 2] * 0.11), mean = v.reduce((a, b) => a + b, 0) / v.length;
-    const size = Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0)) || 1;
-    return v.map((x) => (x - mean) / size);
+    const n = USED.length, v = new Float32Array(n); // PoE2 Companion: plain loops, same numbers
+    let sum = 0, square = 0;
+    for (let i = 0; i < n; i++) {
+        const p = USED[i] * 3;
+        v[i] = fine[p] * 0.3 + fine[p + 1] * 0.59 + fine[p + 2] * 0.11;
+        sum += v[i];
+    }
+    const mean = sum / n;
+    for (let i = 0; i < n; i++)
+        square += (v[i] - mean) * (v[i] - mean);
+    const size = Math.sqrt(square) || 1;
+    for (let i = 0; i < n; i++)
+        v[i] = (v[i] - mean) / size;
+    return v;
 }
 /** Average red-green and yellow-blue. */
 function hue(fine) {

@@ -17,6 +17,7 @@ export function signature(img, x = 0, y = 0, w = img.width, h = img.height, n = 
     const out = new Uint8Array(n * n * 3);
     const sx = w / n;
     const sy = h / n;
+    const { data, width, height } = img; // PoE2 Companion: same numbers, fewer steps
     for (let j = 0; j < n; j++) {
         const y0 = y + j * sy;
         const y1 = y0 + sy;
@@ -28,21 +29,27 @@ export function signature(img, x = 0, y = 0, w = img.width, h = img.height, n = 
             let b = 0;
             let wsum = 0;
             for (let py = Math.floor(y0); py < Math.ceil(y1); py++) {
-                if (py < 0 || py >= img.height)
+                if (py < 0 || py >= height)
                     continue;
                 const wy = Math.min(py + 1, y1) - Math.max(py, y0);
                 for (let px = Math.floor(x0); px < Math.ceil(x1); px++) {
-                    if (px < 0 || px >= img.width)
+                    if (px < 0 || px >= width)
                         continue;
                     const wgt = wy * (Math.min(px + 1, x1) - Math.max(px, x0));
                     if (wgt <= 0)
                         continue;
-                    const o = (py * img.width + px) * 4;
-                    const a = img.data[o + 3] / 255;
-                    r += wgt * (img.data[o] * a + ITEM_BG[0] * (1 - a));
-                    g += wgt * (img.data[o + 1] * a + ITEM_BG[1] * (1 - a));
-                    b += wgt * (img.data[o + 2] * a + ITEM_BG[2] * (1 - a));
+                    const o = (py * width + px) * 4;
                     wsum += wgt;
+                    if (data[o + 3] === 255) {
+                        r += wgt * data[o];
+                        g += wgt * data[o + 1];
+                        b += wgt * data[o + 2];
+                        continue;
+                    }
+                    const a = data[o + 3] / 255;
+                    r += wgt * (data[o] * a + ITEM_BG[0] * (1 - a));
+                    g += wgt * (data[o + 1] * a + ITEM_BG[1] * (1 - a));
+                    b += wgt * (data[o + 2] * a + ITEM_BG[2] * (1 - a));
                 }
             }
             const o = (j * n + i) * 3;
@@ -83,6 +90,8 @@ export function coarse(fine, lut) {
 export function compared(i, j) {
     return !(j < SIG * 0.4 && i < SIG * 0.7) && !(j >= SIG * 0.68 && i >= SIG * 0.68);
 }
+/** The compared pixels. */
+const USED = Array.from({ length: SIG * SIG }, (_, k) => k).filter((k) => compared(k % SIG, Math.floor(k / SIG)));
 /** Weight of colour (hue) differences against brightness differences. Many
  *  exchange items share a shape and differ only in colour (essences, runes),
  *  so colour counts double. */
@@ -123,14 +132,14 @@ export function between(s, a, b) {
 export function distance(a, b, mask) {
     let sum = 0;
     let n = 0;
-    for (let j = 0; j < SIG; j++) {
-        for (let i = 0; i < SIG; i++) {
-            const k = j * SIG + i;
-            if (!compared(i, j) || (mask && !mask[k]))
-                continue;
-            sum += pixelDiff(a, b, k);
-            n++;
-        }
+    for (let i = 0; i < USED.length; i++) { // PoE2 Companion: pixelDiff written out, this runs millions of times
+        const k = USED[i];
+        if (mask && !mask[k])
+            continue;
+        const o = k * 3, ar = a[o], ag = a[o + 1], ab = a[o + 2], br = b[o], bg = b[o + 1], bb = b[o + 2];
+        const dy = (ar + ag + ab - br - bg - bb) / 3, d1 = ar - ag - (br - bg), d2 = (ar + ag) / 2 - ab - ((br + bg) / 2 - bb);
+        sum += dy * dy + CHROMA * (d1 * d1 + d2 * d2);
+        n++;
     }
     return n ? Math.sqrt(sum / n) : 0;
 }

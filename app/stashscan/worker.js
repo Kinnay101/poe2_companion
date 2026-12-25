@@ -1,6 +1,7 @@
 /* Liest ein Bild vom Spielfenster: welche Items liegen im offenen Stash-Tab und im Inventar, und wie viele.
    Läuft in einem eigenen Thread, damit die Oberfläche nicht hängt. Das Bild bleibt auf dem PC (kommt vom eigenen Server).
-   Nachrichten: {icons: [[Adresse, [Namen]]]} → {icons, total} … {ready} · {read: Adresse, w, h} → {result} oder {error} */
+   Nachrichten: {icons: [[Adresse, [Namen]]]} → {icons, total} … {ready} · {read: Adresse, w, h, early} → {result} oder {error};
+   mit early kommt vorher {early}: dasselbe, aber noch ohne das Inventar */
 import { iconOf, mergeSame, readStash } from './scan.js';
 import { BAG } from './taken.js';
 import { ITEM_BG } from './image.js';
@@ -52,23 +53,25 @@ function around(spots, pad) {
 /** Fenster eines Rituals statt eines Stash-Tabs? Dort ist grau, was man sich nicht leisten kann, und der Rest hat orange Ecken. */
 const favours = (tab) => tab.some((i) => i.grey) || (tab.length > 1 && tab.filter((i) => i.corner).length > tab.length / 2);
 
-async function read({ read: url, w, h }) {
+async function read({ read: url, w, h, early }) {
   const buf = await fetchShot(url, w, h), t = performance.now();
   const bagX = Math.max(0, 2 * Math.ceil((w - BAG.wide * h) / 2));
   const left = shrink(part(buf, w, h, 0, Math.min(h, bagX || w))), right = shrink(part(buf, w, h, bagX, w - bagX)), off = w / h - right.width / right.height;
-  const got = readStash(left, icons, { picture: right, x: off });
-  const tab = got.items.filter((i) => !i.bag), bag = got.items.filter((i) => i.bag), pad = got.cell * 0.4, pics = {};
-  const all = [...tab, ...got.other.filter((o) => !o.bag)];
-  if (all.length) {
-    // immer die ganze Stash-Fläche mit den Reitern oben, damit gespeicherte Tabs aussehen wie im Spiel
-    const area = panelRect(left.width, left.height), H = left.height, [, , x1, y1] = around(all, pad);
-    pics.tab = crop(left, 0, area.y / H, Math.max(x1, stashRight(left.width, H) / H), Math.max(y1, (area.y + area.h) / H));
-  }
-  if (bag.length) {
-    pics.bag = crop(right, ...around([...bag, ...got.other.filter((o) => o.bag)].map((s) => ({ ...s, x: s.x - off })), pad));
-    if (pics.bag) pics.bag.x += off;
-  }
-  postMessage({ result: { ...got, favours: favours(tab), pics, ms: Math.round(performance.now() - t) } }, Object.values(pics).filter(Boolean).map((p) => p.bmp));
+  const send = (got, last) => {
+    const tab = got.items.filter((i) => !i.bag), bag = got.items.filter((i) => i.bag), pad = got.cell * 0.4, pics = {};
+    const all = [...tab, ...got.other.filter((o) => !o.bag)];
+    if (all.length) {
+      // immer die ganze Stash-Fläche mit den Reitern oben, damit gespeicherte Tabs aussehen wie im Spiel
+      const area = panelRect(left.width, left.height), H = left.height, [, , x1, y1] = around(all, pad);
+      pics.tab = crop(left, 0, area.y / H, Math.max(x1, stashRight(left.width, H) / H), Math.max(y1, (area.y + area.h) / H));
+    }
+    if (bag.length) {
+      pics.bag = crop(right, ...around([...bag, ...got.other.filter((o) => o.bag)].map((s) => ({ ...s, x: s.x - off })), pad));
+      if (pics.bag) pics.bag.x += off;
+    }
+    postMessage({ [last ? 'result' : 'early']: { ...got, favours: favours(tab), pics, ms: Math.round(performance.now() - t) } }, Object.values(pics).filter(Boolean).map((p) => p.bmp));
+  };
+  send(readStash(left, icons, { picture: right, x: off }, early ? (got) => send(got, false) : null), true);
 }
 
 let chain = Promise.resolve();   // eins nach dem anderen

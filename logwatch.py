@@ -16,7 +16,8 @@ HOSTNAME = socket.gethostname()
 HISTORY_BYTES = 30 * 1024 * 1024   # beim Start so viel vom Ende der Datei einlesen (erster Start ohne Charakter-Cache: ganze Datei)
 CHUNK_BYTES = 8 * 1024 * 1024
 MAX_EVENTS = 6000
-CHARS_VERSION = 2                  # erhöhen, wenn sich die Charakter-Auswertung ändert → ganze Datei wird neu gelesen
+CHARS_VERSION = 3                  # erhöhen, wenn sich die Charakter-Auswertung ändert → ganze Datei wird neu gelesen
+CHARS_OLDEST = 2                   # ab dieser Fassung bleibt Gespeichertes erhalten und wird nur ergänzt (das Log könnte inzwischen gekürzt sein)
 SEG_GAP = 3600                     # länger keine Zeile (gleicher Spielstart) → Spielzeit-Abschnitt endet
 NEW_CHAR_WINDOW = 2 * 3600         # „Generating level 1 area G1_1“ höchstens so lange vor dem ersten Level-Up = Start eines neuen Charakters
 
@@ -36,6 +37,10 @@ P_JOINED = re.compile(r"^: (\S+) has joined the area\.")
 P_LEFT = re.compile(r"^: (\S+) has left the area\.")
 # Mitspieler: nur andere Spieler „betreten/verlassen das Gebiet“, der eigene Charakter nie → so erkennt man fremde Level-Ups/Tode
 P_OTHER = re.compile(rb": (\S+) has (?:joined|left) the area\.")
+# Bücher in der Kampagne: „2 Weapon Set …“, Olroth's Boon: „a Weapon Set …“, Martyr-Punkt in „Site of the Chosen“: „a Passive …“
+P_POINTS = re.compile(r"^: You have received (\d+|a) (Weapon Set )?Passive Skill Points?\.")
+P_LOGIN = re.compile(r"^Async connecting to \S*login")   # Anmeldung und Charakterauswahl: man ist gerade in keinem Gebiet
+MARTYR_AREA = "MapUniqueReactor_04"
 P_TRADE_OK = re.compile(r"^: Trade (accepted|cancelled)\.")
 P_BUY = re.compile(r'would like to buy your (.+?) listed for (.+?) in (.+?) \(stash tab "(.*?)"; position: left (\d+), top (\d+)\)')
 P_BUY_NOPOS = re.compile(r"would like to buy your (.+?) listed for (.+?) in ([^.(]+)")
@@ -113,6 +118,8 @@ class LogWatcher:
         host = self.host = re.sub(r"[^A-Za-z0-9_-]", "_", HOSTNAME)
         self.chars_file = (cache_dir / f"logchars-{host}.json") if cache_dir else None
         self.lock = threading.Lock()
+        self.on_change = None     # wird gerufen, wenn sich Gebiet, Level oder Punkte geändert haben (Kampagnen-Guide im Spiel)
+        self._away = False        # Charakterauswahl
         self.path = None
         self.autodetected = False
         self.error = None
@@ -147,22 +154,29 @@ class LogWatcher:
         self._seg = None          # offener Spielzeit-Abschnitt [Charakter, Prozess-ID, von, bis]
         self._g1 = None           # (ts, Sekunden) des letzten „G1_1“ mit Gebietsstufe 1 = neuer Charakter
         self._dirty = False
+        self._zone_ids = {}       # Gebietsname → (Gebietsstufe, Gebiets-ID)
+        self._reread = False      # gespeicherte Charaktere aus einer älteren Fassung → einmal die ganze Datei lesen
         self._recent = []         # zuletzt aktive Charaktere (neueste zuletzt) – falls sich einer als Mitspieler entpuppt
         self.chars, self.others = self._load_chars()
 
     # ------------------------------------------------------- Charaktere --
     # Pro Charakter (dauerhaft in cache/logchars-<Rechner>.json, weil vom Log nur das Ende gelesen wird):
-    # cls, level, levels {Level: ts}, deaths {ts}, acts {Akt: ts erstes Betreten}, done (ts Endgame), segs [[von, bis]] Spielzeit.
+    # cls, level, levels {Level: ts}, deaths {ts}, acts {Akt: ts erstes Betreten}, done (ts Endgame), segs [[von, bis]] Spielzeit,
+    # points {ts: [Gebiets-ID, "book"|"boon"|"martyr"]} eingelöste Punkte, seen {Gebiets-ID: ts} erstes Betreten (Kampagne, Endgame-Stadt).
     # Alles so zusammengeführt, dass mehrfaches Einlesen derselben Zeilen nichts verdoppelt.
     def _load_chars(self, file=None):
         try:
             raw = json.loads((file or self.chars_file).read_text(encoding="utf-8"))
-            if raw.get("version") != CHARS_VERSION:
+            v = raw.get("version") or 0
+            if not CHARS_OLDEST <= v <= CHARS_VERSION:
                 return {}, set()
+            if file is None and v < CHARS_VERSION:
+                self._reread = True
             chars = raw.get("chars") or {}
             for c in chars.values():
                 c["deaths"] = set(c.get("deaths") or [])
                 c.setdefault("levels", {}); c.setdefault("acts", {}); c.setdefault("segs", [])
+                c.setdefault("points", {}); c.setdefault("seen", {})
             return chars, set(raw.get("others") or [])
         except (OSError, ValueError, AttributeError, TypeError):
             return {}, set()
@@ -181,7 +195,7 @@ class LogWatcher:
         try:
             self.chars_file.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.chars_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"version": CHARS_VERSION, "chars": out, "others": others}, ensure_ascii=False), encoding="utf-8")
+            tmp.write_text(json.dumps({"version": CHARS_OLDEST if self._reread else CHARS_VERSION, "chars": out, "others": others}, ensure_ascii=False), encoding="utf-8")
             tmp.replace(self.chars_file)
         except OSError:
             pass
@@ -189,7 +203,7 @@ class LogWatcher:
     def _char(self, name, cls=None):
         c = self.chars.get(name)
         if c is None:
-            c = self.chars[name] = {"cls": cls, "level": None, "levels": {}, "deaths": set(), "acts": {}, "done": None, "segs": []}
+            c = self.chars[name] = {"cls": cls, "level": None, "levels": {}, "deaths": set(), "acts": {}, "done": None, "segs": [], "points": {}, "seen": {}}
         if cls:
             c["cls"] = cls
         self._dirty = True
@@ -229,6 +243,7 @@ class LogWatcher:
             if self.path is not None and self.path.exists():
                 self._initial_read()
                 self._save_chars()
+                self._changed()
             saved = time.time()
             while not self._reload.wait(0.7):
                 if self.path is None or not self.path.exists():
@@ -248,7 +263,7 @@ class LogWatcher:
         damit nicht hunderte MB auf einmal im Speicher liegen und die Oberfläche zwischendurch Antworten bekommt."""
         try:
             size = self.path.stat().st_size
-            start = max(0, size - HISTORY_BYTES) if self.chars else 0
+            start = max(0, size - HISTORY_BYTES) if self.chars and not self._reread else 0
             if start == 0:
                 self._scan_others()
             with open(self.path, "rb") as f:
@@ -275,6 +290,7 @@ class LogWatcher:
                         return
                 with self.lock:
                     self.pos, self.buf = f.tell(), rest   # unvollständige letzte Zeile → _tail() macht sie fertig
+                    self._reread = False
         except OSError as e:
             self.error = f"Lesefehler: {e}"
 
@@ -323,10 +339,31 @@ class LogWatcher:
                 data = self.buf + chunk
                 lines = data.split(b"\n")
                 self.buf = lines.pop()
+                before = self._mark()
                 for line in lines:
                     self._parse(line.decode("utf-8", errors="replace").rstrip("\r"))
+                changed = before != self._mark()
+            if changed:
+                self._changed()
         except OSError as e:
             self.error = f"Lesefehler: {e}"
+
+    def _changed(self):
+        if self.on_change:
+            self.on_change()
+
+    def _mark(self):
+        st = self.state
+        c = self.chars.get(st["character"])
+        return self._away, st["zone"], st["areaId"], st["character"], st["level"], len(c["points"]) if c else 0
+
+    def guide(self) -> dict:
+        """Was der Kampagnen-Guide braucht: Gebiet und der aktive Charakter mit besuchten Gebieten und eingelösten Büchern."""
+        with self.lock:
+            st = self.state
+            c = self.chars.get(st["character"])
+            return {"areaId": None if self._away else st["areaId"], "zone": st["zone"], "areaLevel": st["areaLevel"], "level": st["level"],
+                    "char": {"name": st["character"], "points": [[t, *p] for t, p in sorted(c["points"].items())], "seen": dict(c["seen"])} if c else None}
 
     # ------------------------------------------------------------ Parsen --
     def _add(self, ts, kind, **data):
@@ -358,6 +395,9 @@ class LogWatcher:
         if g := P_GENERATING.search(msg):
             self._pending_area = (int(g.group(1)), g.group(2))
             return
+        if P_LOGIN.match(msg):
+            self._away = True
+            return
         zone = None
         if g := P_SCENE.search(msg):
             zone = g.group(1)
@@ -366,13 +406,19 @@ class LogWatcher:
         if zone is not None:
             if zone in IGNORED_SCENES:
                 return
+            self._away = False
             level, area_id = self._pending_area or (None, None)
             self._pending_area = None
+            fresh = area_id is not None
+            if fresh:
+                self._zone_ids[zone] = (level, area_id)
+            else:   # Rückkehr in eine noch offene Instanz: dafür schreibt das Spiel keine „Generating level“-Zeile
+                level, area_id = self._zone_ids.get(zone, (None, None))
             if zone == st["zone"] and (area_id is None or area_id == st["areaId"]):
                 return  # doppelte Meldung (SCENE + "You have entered")
             st.update(zone=zone, areaLevel=level, areaId=area_id, zoneSince=ts)
             self._add(ts, "zone", zone=zone, areaLevel=level, areaId=area_id)
-            self._zone_progress(ts, level, area_id)
+            self._zone_progress(ts, level, area_id, fresh)
             return
         if g := P_LEVEL.match(msg):
             name, cls, lvl = g.group(1), g.group(2), int(g.group(3))
@@ -414,6 +460,15 @@ class LogWatcher:
         if g := P_LEFT.match(msg):
             self._mark_other(g.group(1))
             return
+        if g := P_POINTS.match(msg):
+            kind = ("boon" if g.group(1) == "a" else "book") if g.group(2) else "martyr" if g.group(1) == "a" and st["areaId"] == MARTYR_AREA else None
+            c = self.chars.get(st["character"])
+            if kind:
+                if c is not None:
+                    c["points"][ts] = [st["areaId"] or "", kind]
+                    self._dirty = True
+                self._add(ts, "points", what=kind, zone=st["zone"])
+            return
         if g := P_TRADE_OK.match(msg):
             self._add(ts, "trade", result=g.group(1))
 
@@ -433,14 +488,21 @@ class LogWatcher:
             self._close_seg()
             self._seg = [name, self.state["pid"], e, e]
 
-    def _zone_progress(self, ts, level, area_id):
+    def _zone_progress(self, ts, level, area_id, fresh=True):
         """Kampagnen-Fortschritt des aktiven Charakters: erstes Betreten eines Akts, Endgame erreicht."""
         if not area_id:
             return
-        if area_id == "G1_1" and level == 1:
+        if area_id == "G1_1" and level == 1 and fresh:
             self._g1 = (ts, _ep(ts))
         c = self.chars.get(self.state["character"])
-        if not c or c.get("done"):
+        if not c:
+            return
+        if (area_id.startswith("G_Endgame") or ACT_AREA.match(area_id)) and area_id not in c["seen"]:
+            lv = self.state["level"]   # passt die Gebietsstufe gar nicht, ist es eher ein anderer Charakter (Wechsel steht nicht im Log)
+            if c.get("done") or level is None or lv is None or abs(level - lv) <= (20 if area_id.lower().endswith("town") else 12):
+                c["seen"][area_id] = ts
+                self._dirty = True
+        if c.get("done"):
             return
         if a := ACT_AREA.match(area_id):
             n = int(a.group(1))
@@ -506,6 +568,7 @@ class LogWatcher:
             out.append({"name": name, "cls": c.get("cls"), "level": c.get("level"), "deaths": len(deaths),
                         "played": round(sum(y - x for x, y in segs)), "first": _iso(first) if first else None,
                         "last": _iso(last) if last else None, "done": c.get("done"), "acts": rows,
+                        "points": [[t, *p] for t, p in sorted(c["points"].items())], "seen": dict(c["seen"]),
                         "levels": sorted([t, int(lv)] for lv, t in c["levels"].items()),
                         "campaign": round(play(_ep(acts[0][1]), _ep(c["done"]))) if acts and c.get("done") else None})
         out.sort(key=lambda x: x["last"] or "", reverse=True)

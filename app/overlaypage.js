@@ -1,8 +1,8 @@
-/* PoE2 Companion – Seite „Overlay“ (nur PC): Taste, was im Spiel gezeigt wird und wie es aussieht, mit Vorschau.
+/* PoE2 Companion – Seite „Overlay“ (nur PC): Umschalter Preise | Kampagne (campaignoverlay.js zeichnet diesen Teil selbst). Preise: Taste, was im Spiel gezeigt wird und wie es aussieht, mit Vorschau.
    Die Vorschau zeichnet mit denselben Funktionen wie das echte Overlay (overlay.js, Schilder aus stashvalue.js) und echten Preisen.
    Taste und an/aus: cache/stashkey.json (stashshot.py), alles andere D.settings.overlay (nur Abweichungen vom Standard, OVERLAY.opt()). */
 (() => {
-  let el = null, scene = 'list', loading = false, failed = false, turn = 0;
+  let el = null, part = 'prices', scene = 'list', loading = false, failed = false, turn = 0;
   const imgs = new Map(), HEIGHT = { list: 545, tab: 345 };
   const S = () => window.STASHVAL;
   const LIST = [['Chaos Orb', 4], ['Divine Orb', 1], ['Exalted Orb', 12], ['Regal Orb', 3], ['Vaal Orb', 2]];
@@ -31,13 +31,17 @@
       <span class="muted">${st.overlay ? L('Drück die Taste im Spiel, wenn Stash, Inventar, Ritual oder eine Remnant-Liste offen ist.', 'Press the key in the game while your stash, inventory, a Ritual or a Remnant list is open.') : L('Ausgeschaltet', 'Switched off')}</span></div>
       ${st.overlay && st.oerror === 'key' ? S().taken('okey') : ''}`;
   }
+  const parts = () => `<div class="seg ov-parts" role="group">${[['prices', 'Preise', 'Prices'], ['guide', 'Kampagnen-Guide', 'Campaign guide']].map(([id, de, en]) => `<button class="${part === id ? 'on' : ''}" aria-pressed="${part === id}" data-action="ov-part" data-id="${id}">${L(de, en)}</button>`).join('')}</div>`;
   const scenes = () => `<div class="seg" role="group">${[['list', 'Remnant', 'Remnant'], ['tab', 'Stash', 'Stash']].map(([id, de, en]) => `<button class="${scene === id ? 'on' : ''}" aria-pressed="${scene === id}" data-action="ov-scene" data-id="${id}">${L(de, en)}</button>`).join('')}</div>`;
 
   function draw() {
     if (!el) return;
+    if (part === 'guide') { GUIDE_OV.page(el, parts()); return; }
+    GUIDE_OV.leave();
     if (document.activeElement?.type === 'range' && el.contains(document.activeElement) && $('.ov-key', el)) { $('[data-ov-key]', el).innerHTML = keyCard(); return; }   // beim Schieben nichts austauschen
     const o = OVERLAY.opt(), changed = !!D.settings.overlay;
     el.innerHTML = `<div class="ov-page">${pageHead('Overlay', L('Zeigt Preise direkt im Spiel, wenn du die Taste drückst. Hier stellst du ein, was und wie.', 'Shows prices right in the game when you press the key. Set up here what is shown and how.'))}
+      ${parts()}
       <div data-ov-key>${keyCard()}</div>
       <div class="ov-grid"><div class="ov-cols">
         ${card(L('Was wird gezeigt?', 'What is shown?'), `
@@ -46,6 +50,7 @@
           ${sw('bag', 'Items im Inventar', 'Items in the inventory')}
           ${sw('ritual', 'Angebote beim Ritual', 'Ritual offers')}
           ${sw('sum', 'Summe von Tab und Inventar', 'Total of tab and inventory', L('steht oben links im Bild', 'in the top left corner'))}
+          ${pick('panel', L('Liste nach Preis', 'List by price'), [['key', L('mit Taste oder Klick öffnen', 'open with key or click')], ['open', L('gleich offen', 'open right away')], ['off', L('nie', 'never')]])}
           ${pick('min', L('Billiges ausblenden', 'Hide cheap items'), [[0, L('alles zeigen', 'show everything')], ...[1, 5, 10, 50, 100].map((n) => [n, L(`unter ${n} Exalted`, `below ${n} Exalted`)]), ['div', L('unter 1 Divine', 'below 1 Divine')]])}
           <p class="muted small">${L('Gilt für Stash, Inventar und Ritual. Bei Remnants siehst du immer alle Preise zum Vergleichen.', 'Applies to stash, inventory and Ritual. Remnants always show every price so you can compare.')}</p>`)}
         ${card(L('Aussehen', 'Look'), `
@@ -61,6 +66,7 @@
           <p class="muted small" data-ov-note></p>
           <button class="btn btn-sm" data-action="ov-reset" ${changed ? '' : 'disabled'}>${L('Auf Standard zurücksetzen', 'Reset to default')}</button></section></div>
       <details class="sv-how"><summary>${L('Gut zu wissen', 'Good to know')}</summary><ul>
+        <li>${L('Neben dem Stash steht der Knopf „Liste nach Preis“. Drück die Taste ein zweites Mal oder klick darauf, dann siehst du alles nach Wert sortiert: diesen Tab, das Inventar und alle Tabs, die du schon in die App eingelesen hast. Blättern geht mit dem Mausrad, verschieben am Griff oben rechts, ein weiterer Tastendruck schließt alles.', 'Next to the stash there is a “List by price” button. Press the key a second time or click it to see everything sorted by value: this tab, your inventory and all tabs you have already read into the app. Scroll with the mouse wheel, move it by the grip at the top right, another key press closes everything.')}</li>
         <li>${L('Ein Klick, das Mausrad, Esc oder Laufen blendet die Preise aus, spätestens nach einer Minute gehen sie von selbst weg. Danach drückst du die Taste neu.', 'A click, the mouse wheel, Esc or walking hides the prices, after a minute they go away by themselves. Then press the key again.')}</li>
         <li>${L('Das Spiel muss auf „Fenster-Vollbild“ stehen und der Companion offen sein. Klicks gehen durch die Preise hindurch ins Spiel.', 'The game has to run in “Windowed Fullscreen” and the companion has to be open. Clicks go through the prices into the game.')}</li>
         <li>${L('Jeder Tastendruck macht genau ein Bild vom Spielfenster, gespeichert wird es nicht. Ans Spiel wird nichts geschickt. GGG erlaubt das Lesen einmal pro Tastendruck, prüft oder genehmigt aber keine einzelnen Programme.', 'Each key press takes exactly one picture of the game window, it is not saved. Nothing is sent to the game. GGG allows reading once per key press, but does not check or approve individual tools.')}</li>
@@ -125,7 +131,7 @@
   const after = () => { const b = $('[data-action="ov-reset"]', el); if (b) b.disabled = !D.settings.overlay; preview(); };
   document.addEventListener('input', (ev) => {
     const t = ev.target;
-    if (!el || t.type !== 'range' || !t.dataset.ov) return;
+    if (!el || part !== 'prices' || t.type !== 'range' || !t.dataset.ov) return;
     save(t.dataset.ov, value(t), true); $(`[data-ov-val="${t.dataset.ov}"]`, el).textContent = `${t.value} %`; after();
   });
   document.addEventListener('change', (ev) => {
@@ -137,6 +143,8 @@
   });
   function seg() { $('.ov-show .seg', el).outerHTML = scenes(); $('#ov-canvas', el).height = HEIGHT[scene]; }
   Object.assign(ACTIONS, {
+    'ov-part': (a) => { part = a.dataset.id; S().V.record = ''; draw(); navPush(); },
+    'go-open': () => { part = 'guide'; setView({ type: 'overlay' }); },
     'ov-scene': (a) => { scene = a.dataset.id; seg(); preview(); },
     'ov-reset': () => { undoable(L('Overlay zurückgesetzt', 'Overlay reset'), () => { delete D.settings.overlay; }); draw(); },
   });
@@ -144,7 +152,8 @@
   PAGES.overlay = {
     mount(e) { el = e; failed = false; if (!S().V.st || S().V.st.old) S().start(); draw(); },
     update() { if (!(el.contains(document.activeElement) && document.activeElement.tagName === 'SELECT')) draw(); },
-    unmount() { el = null; S().V.record = ''; },
+    unmount() { el = null; S().V.record = ''; GUIDE_OV.leave(); },
     redraw: draw,
+    navGet: () => part, navRoot: () => 'prices', navSet: (p) => { part = p === 'guide' ? p : 'prices'; draw(); },
   };
 })();

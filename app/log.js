@@ -47,12 +47,13 @@ function refreshLogViews() {
     if (view.type === 'log') renderLog($('#content'));
     else if (view.type === 'home') renderContent();
     else if (view.type === 'builds' && typeof updateBuildLog === 'function') updateBuildLog();
+    else if (view.type === 'campaign') CAMPAIGN.update();
   }
   renderSidebar();
 }
 
 (function loop() {
-  const fast = !document.hidden && (view.type === 'log' || view.type === 'home');
+  const fast = !document.hidden && ['log', 'home', 'campaign'].includes(view.type);
   pollLog().finally(() => setTimeout(loop, fast ? 1500 : 8000));
 })();
 setInterval(() => $$('[data-since]').forEach((el) => { el.textContent = dur(Date.now() - parseT(el.dataset.since)); }), 1000);
@@ -69,7 +70,7 @@ async function copyCmd(text) {
 const LOGS_KEY = 'poe2c.logs', CLOUD_EVERY = 5 * 60e3;
 let charsAt = 0, charsId = -1, charsBusy = false, localChars = null, cloudAt = 0;
 const newest = (chars) => chars.reduce((m, c) => (c.last > m ? c.last : m), '');
-const charsSig = (chars) => chars.map((c) => [c.name, c.level, c.last, c.played, c.deaths, c.acts?.length].join('|')).sort().join('\n');
+const charsSig = (chars) => chars.map((c) => [c.name, c.level, c.last, c.played, c.deaths, c.acts?.length, c.points?.length].join('|')).sort().join('\n');
 /** Spielprotokoll auf diesem Gerät? (sonst nur die Charaktere anderer Rechner) */
 const logHere = () => !window.STATIC && (!LOG.status || LOG.status.found);
 
@@ -90,6 +91,7 @@ function mergeChars() {
   if ($('#modal-root').children.length || query) return;
   if (view.type === 'log') renderLog($('#content'));
   else if (view.type === 'builds') drawBuildLog();
+  else if (view.type === 'campaign') CAMPAIGN.update();
 }
 
 /** Charaktere laden und neu zeichnen, wenn sich etwas geändert hat. Vom Server höchstens alle 10 s und nur nach neuen Zeilen, Konto alle 5 Min. */
@@ -157,7 +159,7 @@ function actTable(c) {
 const EV = {
   zone: { ic: 'map', color: '#5b8def' }, level: { ic: 'up', color: '#57c28d' }, death: { ic: 'skull', color: '#e0645f' },
   whisper: { ic: 'chat', color: '#a77bf3' }, trade: { ic: 'coins', color: '#d6a84e' }, session: { ic: 'activity', color: '#7f838c' },
-  joined: { ic: 'plus', color: '#7f838c' },
+  joined: { ic: 'plus', color: '#7f838c' }, points: { ic: 'star', color: '#d6a84e' },
 };
 
 function statusBox() {
@@ -206,6 +208,7 @@ function feedHTML() {
     else if (e.type === 'death') text = `<b>${esc(e.character)}</b> ${L('ist gestorben', 'died')}${e.zone ? ` in ${esc(e.zone)}` : ''}`;
     else if (e.type === 'whisper') text = `<span class="muted">${e.dir === 'in' ? L('von', 'from') : L('an', 'to')}</span> <b>${esc(e.who)}</b>: ${esc(e.text)}`;
     else if (e.type === 'trade') text = e.result === 'accepted' ? L('Handel abgeschlossen', 'Trade completed') : L('Handel abgebrochen', 'Trade cancelled');
+    else if (e.type === 'points') text = e.what === 'book' ? L('<b>+2</b> Waffenset-Punkte', '<b>+2</b> weapon set skill points') : e.what === 'boon' ? L('<b>+1</b> Waffenset-Punkt', '<b>+1</b> weapon set skill point') : L('<b>+1</b> Passivpunkt', '<b>+1</b> passive skill point');
     else if (e.type === 'session') text = L('Spiel gestartet', 'Game started');
     html += `<div class="feed-row"><span class="feed-time">${timeOf(e.t)}</span>
       <span class="feed-ic" style="--k:${meta.color}">${icon(meta.ic)}</span><span class="feed-text">${text}</span></div>`;

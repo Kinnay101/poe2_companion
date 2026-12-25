@@ -302,7 +302,20 @@ function ninjaChar(url) {
   try { return m ? decodeURIComponent(m[1]) : ''; } catch { return m[1]; }
 }
 
-/** Build von seiner Quelle (poe.ninja) neu laden: Baum, Aszendenz, Waffensets, Gems, Ausrüstung, Werte. Name, Notizen, Stichworte, Atlas bleiben.
+/** Namen, den der Import vergeben hat („Charakter · Aszendenz · Lv n“), an Aszendenz und Level des Builds anpassen, z. B. nach einem Wechsel
+ *  der Aszendenz. Selbst vergebene Namen bleiben. Gibt zurück, ob sich etwas geändert hat (auch ohne Abruf: renderBuilds()). */
+function syncAutoName(p) {
+  const src = p.meta?.src, ch = src?.url && ninjaChar(src.url), data = TREE.lines?.[planLine(p)]?.data;
+  if (!ch || !data || !p.name.startsWith(`${ch} · `)) return false;
+  const m = p.name.slice(ch.length + 3).match(/^(.+?)(?: · Lv \d+)?$/);
+  const cls = data.classes.find((c) => c.idx === p.cls);
+  if (!m || !cls || !data.classes.some((c) => c.name === m[1] || c.asc.some((a) => a.name === m[1]))) return false;
+  const name = `${ch} · ${cls.asc.find((a) => a.id === p.asc)?.name || cls.name}${src.lv ? ` · Lv ${src.lv}` : ''}`;
+  if (name === p.name) return false;
+  p.name = name;
+  return true;
+}
+/** Build von seiner Quelle (poe.ninja) neu laden: Baum, Aszendenz, Waffensets, Gems, Ausrüstung, Werte. Selbst vergebener Name, Notizen, Stichworte, Atlas bleiben.
  *  Gibt zurück, ob sich etwas geändert hat. */
 async function refreshBuild(p) {
   const src = p.meta?.src;
@@ -315,14 +328,15 @@ async function refreshBuild(p) {
     Object.assign(p, { tv: plan.tv, cls: plan.cls, asc: plan.asc, nodes: plan.nodes, skills: plan.skills || [], gear: plan.gear || {} });
     if (plan.ws) p.ws = plan.ws; else delete p.ws;
     delete p.lv;
-    if (src.lv && lv && src.lv !== lv && p.name.includes(`Lv ${src.lv}`)) p.name = p.name.replace(`Lv ${src.lv}`, `Lv ${lv}`);
     p.updated = now();
   }
+  if (src.lv && lv && src.lv !== lv && p.name.includes(`Lv ${src.lv}`)) p.name = p.name.replace(`Lv ${src.lv}`, `Lv ${lv}`);
   const vals = (s) => JSON.stringify(s ? { ...s, at: 0 } : null), newStats = vals(plan.stats) !== vals(p.stats);
   if (plan.stats) p.stats = plan.stats; else delete p.stats;
   p.meta.src = { ...src, at: now(), lv: lv || src.lv };
+  const renamed = syncAutoName(p);
   persist();
-  return changed || newStats;
+  return changed || newStats || renamed;
 }
 
 async function parsePoB(code) {
